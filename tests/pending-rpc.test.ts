@@ -1,0 +1,138 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BOT_LABEL } from "../shared/bot";
+import { pluginDataPath } from "../server/bot-home";
+import { listPendingWork } from "../server/pending";
+import { fakeHost, makeBot } from "./helpers";
+
+let home: string;
+const previousHome = process.env.PASEO_HOME;
+
+beforeEach(async () => {
+  const temporary = process.env.HS_TEMP || join(homedir(), "Temp");
+  await mkdir(temporary, { recursive: true });
+  home = await mkdtemp(join(temporary, "paseo-pending-"));
+  process.env.PASEO_HOME = home;
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  if (previousHome === undefined) delete process.env.PASEO_HOME;
+  else process.env.PASEO_HOME = previousHome;
+  await rm(home, { recursive: true, force: true });
+});
+
+interface FakeAgent {
+  id: string;
+  pendingPermissions: { id: string; kind: string; name: string; title?: string }[];
+}
+
+function fakePaseo(entries: Record<string, FakeAgent[]>) {
+  return {
+    agents: {
+      list: async (options: { filter: { labels: Record<string, string> } }) => {
+        const botId = options.filter.labels[BOT_LABEL]!;
+        return {
+          entries: (entries[botId] ?? []).map((agent) => ({
+            agent: { id: agent.id, labels: { [BOT_LABEL]: botId }, pendingPermissions: agent.pendingPermissions },
+          })),
+          pageInfo: { hasMore: false, nextCursor: null },
+        };
+      },
+    },
+  } as never;
+}
+
+const interactionCard = (id: string, botId: string, agentId: string, status = "pending") => ({
+  id,
+  botId,
+  agentId,
+  spec: { kind: "draft", title: "Reply to Ada", text: "Hello Ada." },
+  status,
+  response: null,
+  createdAt: "2026-09-27T00:00:00.000Z",
+  resolvedAt: status === "pending" ? null : "2026-09-27T01:00:00.000Z",
+  error: null,
+});
+
+const proposalRecord = (id: string, botId: string, status = "pending") => ({
+  id,
+  botId,
+  agentId: "chat-proposal",
+  kind: "skill",
+  status,
+  createdAt: "2026-09-27T02:00:00.000Z",
+  resolvedAt: status === "pending" ? null : "2026-09-27T03:00:00.000Z",
+  data: { name: "weekly-report", description: "Weekly report", text: "---\nname: weekly-report\n---\n" },
+});
+
+async function writeInteraction(card: ReturnType<typeof interactionCard>): Promise<void> {
+  const directory = join(pluginDataPath(), "interactions");
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, `${card.id}.json`), JSON.stringify(card), "utf8");
+}
+
+async function writeProposals(proposals: ReturnType<typeof proposalRecord>[]): Promise<void> {
+  await mkdir(pluginDataPath(), { recursive: true });
+  await writeFile(join(pluginDataPath(), "proposals.json"), JSON.stringify({ proposals }), "utf8");
+}
+
+describe("pending list RPC data", () => {
+  it("collects pending permissions, proposals and interactions with full coverage", async () => {
+    const host = fakeHost([makeBot({ id: "bot-1", name: "Inbox" }), makeBot({ id: "bot-remote", hostId: "another-host" })]);
+    host.attach(fakePaseo({
+      "bot-1": [
+        { id: "chat-1", pendingPermissions: [{ id: "perm-1", kind: "tool", name: "Bash", title: "Run tests" }] },
+        { id: "chat-empty", pendingPermissions: [] },
+      ],
+    }));
+    await writeInteraction(interactionCard("i-123456789012345678901234", "bot-1", "chat-card"));
+    await writeInteraction(interactionCard("i-aaaaaaaaaaaaaaaaaaaaaaaa", "bot-1", "chat-card", "answered"));
+    await writeProposals([proposalRecord("p-aaaaaaaaaa", "bot-1"), proposalRecord("p-bbbbbbbbbb", "bot-1", "accepted")]);
+
+    const result = await listPendingWork(host);
+    expect(result.coverage).toEqual({ permissions: true, proposals: true, interactions: true });
+    expect(result.remoteSkipped).toBe(1);
+    expect(result.items.map((item) => `${item.kind}:${item.requestId}`).sort()).toEqual([
+      "interaction:i-123456789012345678901234",
+      "permission:perm-1",
+      "proposal:p-aaaaaaaaaa",
+    ]);
+    const permission = result.items.find((item) => item.kind === "permission")!;
+    expect(permission).toMatchObject({ botId: "bot-1", agentId: "chat-1", title: "Run tests", createdAt: null });
+  });
+
+  it("marks only the unreadable source as missing and keeps the rest", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const host = fakeHost([makeBot({ id: "bot-1" })]);
+    host.attach(fakePaseo({ "bot-1": [{ id: "chat-1", pendingPermissions: [{ id: "perm-1", kind: "tool", name: "Bash", title: "Run tests" }] }] }));
+    await writeInteraction(interactionCard("i-123456789012345678901234", "bot-1", "chat-card"));
+    await mkdir(pluginDataPath(), { recursive: true });
+    await writeFile(join(pluginDataPath(), "proposals.json"), "not json", "utf8");
+
+    const result = await listPendingWork(host);
+    expect(result.coverage).toEqual({ permissions: true, proposals: false, interactions: true });
+    expect(result.items.map((item) => item.kind).sort()).toEqual(["interaction", "permission"]);
+  });
+
+  it("filters by bot id without reading other bots' chats", async () => {
+    const host = fakeHost([makeBot({ id: "bot-1" }), makeBot({ id: "bot-2" })]);
+    const list = vi.fn(async (options: { filter: { labels: Record<string, string> } }) => ({
+      entries: [{ agent: { id: `chat-${options.filter.labels[BOT_LABEL]}`, labels: {}, pendingPermissions: [{ id: "perm-1", kind: "tool", name: "Bash" }] } }],
+      pageInfo: { hasMore: false, nextCursor: null },
+    }));
+    host.attach({ agents: { list } } as never);
+    await writeProposals([proposalRecord("p-aaaaaaaaaa", "bot-1"), proposalRecord("p-bbbbbbbbbb", "bot-2")]);
+
+    const result = await listPendingWork(host, "bot-2");
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(list.mock.calls[0]![0].filter.labels[BOT_LABEL]).toBe("bot-2");
+    expect(result.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ botId: "bot-2", kind: "permission", agentId: "chat-bot-2" }),
+      expect.objectContaining({ botId: "bot-2", kind: "proposal", requestId: "p-bbbbbbbbbb" }),
+    ]));
+    expect(result.items.every((item) => item.botId === "bot-2")).toBe(true);
+  });
+});

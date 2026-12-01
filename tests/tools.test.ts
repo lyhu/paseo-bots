@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildAgentConfig, EMPTY_LIBRARY } from "../shared/bot";
-import { botToolName, supportsToolGrants } from "../shared/bot-tools";
+import { BOT_TOOL_NAMES, botToolName, QUIET_TOOLS, supportsToolGrants } from "../shared/bot-tools";
+import { BOT_TOOLS } from "../server/tools/index";
 import { withPluginCommands } from "../client/chat/composer/logic";
 import { proposalIdOf } from "../shared/proposals";
 import { expandLearn, sanitizeSkillName } from "../shared/skills";
@@ -26,9 +27,17 @@ describe("tool names and grants", () => {
     const tools = { type: "http" as const, url: "http://127.0.0.1:1/bots/b/a", headers: {} };
     const claude = buildAgentConfig(makeBot({ alwaysAllow: ["bots/ask_bot"] }), EMPTY_LIBRARY, "m", "", { tools });
     expect(claude.mcpServers).toEqual({ bots: tools });
-    expect(claude.toolPolicy?.preapproved.map((grant) => grant.tool)).toEqual(["list_bots", "check_chat", "search_chats", "get_setup", "propose_skill", "propose_routine", "propose_changes", "connect_app", "show_card", "list_routines", "ask_bot"]);
+    expect(claude.toolPolicy?.preapproved.map((grant) => grant.tool)).toEqual(["list_bots", "check_chat", "search_chats", "get_setup", "propose_skill", "propose_routine", "propose_changes", "show_card", "list_routines", "ask_bot"]);
     // Paseo refuses a chat whose provider can't take grants, so none are sent.
     expect(buildAgentConfig(makeBot({ provider: "gemini", alwaysAllow: ["bots/ask_bot"] }), EMPTY_LIBRARY, "m", "", { tools })).not.toHaveProperty("toolPolicy");
+  });
+
+  it("keeps the advertised tool names and the registered handlers identical", () => {
+    // A name without a handler would be preapproved without being callable.
+    expect(BOT_TOOLS.map((tool) => tool.name).sort()).toEqual([...BOT_TOOL_NAMES].sort());
+    const handlers = new Set(BOT_TOOLS.map((tool) => tool.name));
+    expect(QUIET_TOOLS.every((name) => handlers.has(name))).toBe(true);
+    expect(handlers.has("connect_app" as never)).toBe(false);
   });
 
   it("expands /learn and lists it before provider commands", () => {

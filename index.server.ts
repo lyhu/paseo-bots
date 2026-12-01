@@ -17,11 +17,13 @@ import { mcpOAuthCancelRpc, mcpOAuthDisconnectRpc, mcpOAuthFinishRpc, mcpOAuthSt
 import { accounts, appTools, catalog, connect, disconnect, removeKey, renameAccount, startLogin, cancelLogin, status as appsStatus } from "./server/composio";
 import { BotsHost } from "./server/host";
 import { registerInteractions } from "./server/interactions";
+import { listPendingWork } from "./server/pending";
 import { registerHandoffs } from "./server/handoffs";
 import { connectSchedulerHost } from "./server/connection";
 import { Relay } from "./server/relay";
 import { acceptProposal, dismissProposal, getProposal, prepareProposal, registerProposalNotifications } from "./server/proposals";
 import { BOT_TOOLS } from "./server/tools";
+import { applyFleetRequest, planFleetRequest } from "./server/fleet/service";
 import { saveUpload } from "./server/uploads";
 import { botSettings, EMPTY_LIBRARY } from "./shared/bot";
 import { shellCommand } from "./shared/commands";
@@ -50,6 +52,7 @@ import {
   proposalDismissRpc,
   proposalGetRpc,
   proposalPrepareRpc,
+  pendingListRpc,
   appsAccountsRpc,
   appsCatalogRpc,
   appsConnectRpc,
@@ -60,6 +63,8 @@ import {
   appsLoginRpc,
   appsCancelLoginRpc,
   appsStatusRpc,
+  fleetApplyRpc,
+  fleetPlanRpc,
   routineRunNowRpc,
   routineCancelRunRpc,
   routineStatusRpc,
@@ -165,6 +170,10 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(proposalGetRpc, async ({ id }) => ({ proposal: await getProposal(id) }));
   server.handle(proposalPrepareRpc, ({ id, receiptIds }) => prepareProposal(id, receiptIds));
+  server.handle(pendingListRpc, ({ botId }, context) => {
+    attach(context);
+    return listPendingWork(host, botId);
+  });
   server.handle(proposalAcceptRpc, ({ id }, context) => { attach(context); return acceptProposal(id, host); });
   server.handle(proposalDismissRpc, async ({ id }, context) => { attach(context); return { proposal: await dismissProposal(id, host) }; });
   server.handle(routineStatusRpc, (_input, context) => {
@@ -181,6 +190,8 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(routineWebhookRpc, ({ routineId, rotate }) => scheduler.webhookUrl(routineId, rotate));
   server.handle(commandListRpc, async ({ botId }) => ({ rules: await commands.list(botId) }));
+  server.handle(fleetPlanRpc, ({ manifest, endpoints }) => planFleetRequest({ manifest, endpoints }));
+  server.handle(fleetApplyRpc, ({ manifest, endpoints }) => applyFleetRequest({ manifest, endpoints }));
   server.handle(commandAllowRpc, async ({ botId, command, cwd }) => ({ rule: await commands.add(botId, command, cwd) }));
   server.handle(commandRemoveRpc, async ({ botId, id }) => ({ ok: await commands.remove(botId, id) }));
   server.handle(exportBotRpc, async (input) => exportBot(input, await library()));

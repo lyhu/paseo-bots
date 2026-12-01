@@ -78,6 +78,11 @@ export class InteractionStore {
     return records;
   }
 
+  /** 只读：仍在等待用户回答的交互卡片，复用 `records()` 的解析与容错。 */
+  async listPending(): Promise<Interaction[]> {
+    return (await this.records()).filter((card) => card.status === "pending");
+  }
+
   /** Deleted bots cannot receive a response; do not let their pending cards exhaust retention. */
   async pruneDeletedBots(botIds: ReadonlySet<string>): Promise<void> {
     await this.exclusive(`create:${this.directory()}`, async () => {

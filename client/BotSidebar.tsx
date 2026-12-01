@@ -67,6 +67,8 @@ interface BotSidebarProps {
   onDisplayMenu(anchor: LayoutRectangle): void;
   onEditTeam(group: BotGroup): void;
   onTeamMap(): void;
+  /** 打开跨 Bot 的只读待处理列表。 */
+  onPending(): void;
 }
 
 const noSelect = { userSelect: "none" } as object;
@@ -74,7 +76,7 @@ const noSelect = { userSelect: "none" } as object;
 const CHEVRON_COLOR = "#9ca3af";
 
 export function BotSidebar(props: BotSidebarProps) {
-  const { colors, bots, openTab, ui: listUi, hiddenArchivedCount, bottomInset, onNewBot, onShowArchived, onTeamMap, onEditTeam } = props;
+  const { colors, bots, openTab, ui: listUi, hiddenArchivedCount, bottomInset, onNewBot, onShowArchived, onTeamMap, onPending, onEditTeam } = props;
   const tokens = nativeTokens(colors);
   const [query, setQuery] = useState("");
   const listRef = useRef<NativeScrollView>(null);
@@ -104,7 +106,7 @@ export function BotSidebar(props: BotSidebarProps) {
     return (
       <View style={{ flex: 1, paddingBottom: bottomInset, backgroundColor: tokens.surfaceSidebar }}>
         <Splash colors={colors} background={tokens.surfaceSidebar} />
-        <Footer colors={colors} onNewBot={onNewBot} onTeamMap={onTeamMap} />
+        <Footer colors={colors} onNewBot={onNewBot} onTeamMap={onTeamMap} onPending={onPending} />
       </View>
     );
   }
@@ -139,7 +141,7 @@ export function BotSidebar(props: BotSidebarProps) {
           )
         ) : null}
       </ScrollView>
-      <Footer colors={colors} onNewBot={onNewBot} onTeamMap={onTeamMap} />
+      <Footer colors={colors} onNewBot={onNewBot} onTeamMap={onTeamMap} onPending={onPending} />
     </View>
   );
 }
@@ -167,7 +169,7 @@ function SectionHeader({ colors, onDisplayMenu }: { colors: Colors; onDisplayMen
   );
 }
 
-function Footer({ colors, onNewBot, onTeamMap }: { colors: Colors; onNewBot(): void; onTeamMap(): void }) {
+function Footer({ colors, onNewBot, onTeamMap, onPending }: { colors: Colors; onNewBot(): void; onTeamMap(): void; onPending(): void }) {
   const openLibrary = useOpenLibrary();
   const { hovered, hoverProps } = useHover();
   return (
@@ -198,6 +200,7 @@ function Footer({ colors, onNewBot, onTeamMap }: { colors: Colors; onNewBot(): v
           New bot
         </Text>
       </Pressable>
+      <FooterIconButton colors={colors} icon="Inbox" label="Pending" onPress={onPending} />
       <FooterIconButton colors={colors} icon="Network" label="Team map" onPress={onTeamMap} />
       <FooterIconButton colors={colors} icon="Blocks" label="Skills & Tools" onPress={() => openLibrary()} />
     </View>

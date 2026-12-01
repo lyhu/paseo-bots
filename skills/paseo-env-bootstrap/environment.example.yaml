@@ -1,0 +1,53 @@
+# 示意清单。替换 serverId、路径与策略引用后再使用。
+# 校验：shared/fleet.ts 的 parseManifest 只接受 fleet/v1；未知字段会直接报错。
+apiVersion: fleet/v1
+manifestRevision: example-01
+externalDependencies:
+  - {key: payments-api, catalogRef: example-payments-sandbox-and-prod}
+projects:
+  - projectKey: checkout
+    owner: payments-oncall
+    repository: https://example.org/payments/checkout.git
+    externalDependencies: [payments-api]
+    environments:
+      - environment: dev
+        purpose: 修复与提交
+        policyRef: checkout-dev-write
+        instances:
+          - serverId: example-dev
+            endpointRef: paseo-checkout-dev
+            rootPath: /srv/dev/checkout
+            workspaces:
+              - {key: source, title: checkout-dev, isolation: local}
+            schedules: []
+      - environment: test
+        purpose: 沙箱集成与候选制品验收
+        policyRef: checkout-test-verify
+        instances:
+          - serverId: example-test
+            endpointRef: paseo-checkout-test
+            rootPath: /srv/test/checkout
+            workspaces:
+              - {key: validation, title: checkout-test, isolation: local}
+            schedules: []
+      - environment: prod
+        purpose: 观察发布健康并引用受控发布流水线
+        policyRef: checkout-prod-observe
+        publish:
+          mode: manual
+          approvalRef: checkout-prod-approval
+          rollbackRef: checkout-prod-rollback
+        instances:
+          - serverId: example-prod
+            endpointRef: paseo-checkout-prod
+            rootPath: /srv/ops/checkout
+            workspaces:
+              - {key: ops, title: checkout-ops, isolation: local}
+            schedules:
+              - key: checkout-prod-daily-review
+                scheduler: paseo
+                cron: '0 9 * * *'
+                timezone: Asia/Shanghai
+                provider: codex
+                cwd: /srv/ops/checkout
+                prompt: 汇总昨日已脱敏的探测结果和未恢复事件。

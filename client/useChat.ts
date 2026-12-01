@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRpc } from "@getpaseo/plugin/client";
 import { interactionRestoreRpc } from "../shared/interaction";
 import { mergeEntries } from "./chat/stream/model";
+import { dropAgentTimelines, dropTimeline, recallTimeline, rememberTimeline } from "./chat/timeline-cache";
 
 type AgentHandle = ReturnType<PaseoApi["agents"]["ref"]>;
 type TimelinePage = Awaited<ReturnType<AgentHandle["timeline"]["refetch"]>>;
@@ -54,8 +55,11 @@ function message(error: unknown): string {
  * Live chat state for one agent, synced the way Paseo's timeline sync does it:
  * the tail page once, then only what's new ("after" the end cursor) on each live
  * event, merged by the projected entry's first seq. Older pages load on demand.
+ *
+ * `hostKey` scopes the warm snapshot: returning to the same chat on the same
+ * host shows its last window immediately, while another host's chat never can.
  */
-export function useChat(api: PaseoApi | null, agentId: string | null, restoreCards = true): ChatState {
+export function useChat(api: PaseoApi | null, agentId: string | null, restoreCards = true, hostKey = "local"): ChatState {
   const restore = useRpc(interactionRestoreRpc);
   const restoreRef = useRef(restore);
   restoreRef.current = restore;
@@ -68,7 +72,6 @@ export function useChat(api: PaseoApi | null, agentId: string | null, restoreCar
       actions.current = { loadOlder: noop, retry: noop };
       return;
     }
-    setState({ ...EMPTY, loading: true });
     const handle = api.agents.ref(agentId);
     let disposed = false;
     let endCursor: Cursor | null = null;
@@ -78,8 +81,39 @@ export function useChat(api: PaseoApi | null, agentId: string | null, restoreCar
     let olderBusy = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let entries: ChatEntry[] = [];
+    let agent: PaseoAgent | null = null;
+    let hasOlder = false;
+    // The epoch of the snapshot we showed; a tail page in another epoch makes
+    // it worthless, so it is replaced instead of being rebuilt into a window.
+    let cacheEpoch: string | null = null;
+
+    // Warm return: show the last good window before the network answers. A
+    // first open has no snapshot and keeps the existing loading path.
+    const cached = recallTimeline<ChatEntry, Cursor>(hostKey, agentId);
+    if (cached) {
+      entries = cached.entries;
+      startCursor = cached.startCursor;
+      endCursor = cached.endCursor;
+      agent = cached.agent;
+      hasOlder = cached.hasOlder;
+      cacheEpoch = cached.epoch;
+      setState({ ...EMPTY, entries, agent, hasOlder });
+    } else {
+      setState({ ...EMPTY, loading: true });
+    }
 
     const agentFrom = (page: TimelinePage, current: PaseoAgent | null) => (page.agent as PaseoAgent | null) ?? handle.current() ?? current;
+
+    // Keeps the warm snapshot in step with what the reader sees. An archived or
+    // emptied chat is not worth restoring, so its snapshot goes away instead.
+    const rememberNow = () => {
+      if (disposed) return;
+      if (agent?.archivedAt || entries.length === 0) {
+        dropTimeline(hostKey, agentId);
+        return;
+      }
+      rememberTimeline<ChatEntry, Cursor>(hostKey, agentId, { entries, agent, hasOlder, epoch: endCursor?.epoch ?? null, startCursor, endCursor });
+    };
 
     // Replacement notifications invalidate sequence identities, not the reader's
     // history window. Rebuild that window before committing it so a 40-item tail
@@ -130,33 +164,62 @@ export function useChat(api: PaseoApi | null, agentId: string | null, restoreCar
           if (disposed) return;
         }
         let replace = mode === "tail" || endCursor === null;
+        // A snapshot recalled from another epoch cannot be rebuilt into: its
+        // sequence identities are gone, so it is replaced instead of spliced.
+        const snapshotEpoch = mode === "tail" ? cacheEpoch : null;
+        if (mode === "tail") cacheEpoch = null;
+
+        const commit = (page: TimelinePage, merge: boolean) => {
+          if (merge) {
+            if (page.endCursor) endCursor = page.endCursor;
+          } else {
+            startCursor = page.startCursor;
+            endCursor = page.endCursor;
+            hasOlder = page.hasOlder;
+          }
+          entries = merge ? mergeEntries(entries, page.entries) : page.entries;
+          agent = agentFrom(page, agent);
+          setState((current) => ({
+            ...current,
+            entries,
+            agent,
+            loading: false,
+            error: recoveryError,
+            retrying: false,
+            hasOlder,
+          }));
+        };
+
         for (let pages = 0; pages < 25 && !disposed; pages++) {
           let page = replace
             ? await handle.timeline.refetch({ direction: "tail", projection: "projected", limit: TIMELINE_PAGE_SIZE })
             : await handle.timeline.refetch({ direction: "after", cursor: endCursor!, projection: "projected", limit: TIMELINE_PAGE_SIZE });
           if (disposed) return;
           if (page.error) throw new Error(page.error);
-          // A new epoch or a gap means our cursor no longer lines up: the page is a fresh tail.
-          const reset = replace || page.reset || page.staleCursor || page.gap;
-          if (reset) page = await restoreWindow(page);
-          if (disposed) return;
-          if (reset) {
-            startCursor = page.startCursor;
-            endCursor = page.endCursor;
-          } else if (page.endCursor) endCursor = page.endCursor;
-          entries = reset ? page.entries : mergeEntries(entries, page.entries);
-          setState((current) => ({
-            ...current,
-            entries,
-            agent: agentFrom(page, current.agent),
-            loading: false,
-            error: recoveryError,
-            retrying: false,
-            hasOlder: reset ? page.hasOlder : current.hasOlder,
-          }));
+          // The warm window is still current when the fresh tail begins where it
+          // ends: merging it in needs no rebuilding, and no extra page reads.
+          const joinsWarm = replace
+            && snapshotEpoch !== null && page.epoch === snapshotEpoch
+            && !page.reset && !page.staleCursor && !page.gap
+            && startCursor !== null && page.endCursor !== null
+            && page.endCursor.seq + 1 >= startCursor.seq;
+          if (joinsWarm) {
+            hasOlder = hasOlder || page.hasOlder;
+            commit(page, true);
+          } else {
+            // A new epoch or a gap means our cursor no longer lines up: the page is a fresh tail.
+            const mismatched = snapshotEpoch !== null && page.epoch !== snapshotEpoch;
+            const discardSnapshot = mismatched || page.staleCursor || page.gap;
+            const reset = replace || page.reset || page.staleCursor || page.gap || mismatched;
+            if (reset && !mismatched) page = await restoreWindow(page);
+            if (disposed) return;
+            if (discardSnapshot) dropTimeline(hostKey, agentId);
+            commit(page, !reset);
+          }
           if (!page.hasNewer || page.entries.length === 0) break;
           replace = false;
         }
+        rememberNow();
       } catch (error) {
         if (!disposed) setState((current) => ({ ...current, loading: false, retrying: false, error: message(error) }));
       } finally {
@@ -198,12 +261,14 @@ export function useChat(api: PaseoApi | null, agentId: string | null, restoreCar
           }
           if (page.startCursor) startCursor = page.startCursor;
           entries = mergeEntries(entries, page.entries);
+          hasOlder = page.hasOlder && page.entries.length > 0;
           setState((current) => ({
             ...current,
             entries,
-            hasOlder: page.hasOlder && page.entries.length > 0,
+            hasOlder,
             loadingOlder: false,
           }));
+          rememberNow();
         })
         .catch((error: unknown) => {
           if (!disposed) setState((current) => ({ ...current, loadingOlder: false, error: message(error) }));
@@ -226,13 +291,18 @@ export function useChat(api: PaseoApi | null, agentId: string | null, restoreCar
 
     const timeline = handle.timeline.subscribe((event) => {
       const kind = (event as { event?: { type?: string } }).event?.type;
-      if (kind === "replacement") void sync("tail");
-      else schedule();
+      if (kind === "replacement") {
+        // The whole timeline was replaced; the snapshot's seqs died with it.
+        dropTimeline(hostKey, agentId);
+        void sync("tail");
+      } else schedule();
     });
     void sync("tail");
     const unsubscribeAgent = handle.subscribe(() => {
       const snapshot = handle.current();
-      if (snapshot && !disposed) setState((current) => ({ ...current, agent: snapshot }));
+      if (!snapshot || disposed) return;
+      if (snapshot.archivedAt) dropTimeline(hostKey, agentId);
+      setState((current) => ({ ...current, agent: snapshot }));
     });
     void handle
       .refresh()
@@ -247,7 +317,7 @@ export function useChat(api: PaseoApi | null, agentId: string | null, restoreCar
       timeline();
       unsubscribeAgent();
     };
-  }, [api, agentId, restoreCards]);
+  }, [api, agentId, restoreCards, hostKey]);
 
   const loadOlder = useCallback(() => actions.current.loadOlder(), []);
   const retry = useCallback(() => actions.current.retry(), []);

@@ -4,7 +4,10 @@
 
 export const TOOLS_MCP_NAME = "bots";
 
-const BOT_TOOL_NAMES = ["list_bots", "ask_bot", "check_chat", "search_chats", "get_setup", "propose_skill", "propose_routine", "propose_changes", "connect_app", "show_card", "list_routines", "run_routine", "cancel_routine_run"] as const;
+// The one place tool names live. A name here without a handler in
+// server/tools/index.ts would be preapproved without being callable, so
+// tests/tools.test.ts keeps the two sets equal.
+export const BOT_TOOL_NAMES = ["list_bots", "ask_bot", "check_chat", "search_chats", "get_setup", "propose_skill", "propose_routine", "propose_changes", "show_card", "list_routines", "run_routine", "cancel_routine_run"] as const;
 export type BotToolName = (typeof BOT_TOOL_NAMES)[number];
 
 /**
@@ -12,7 +15,7 @@ export type BotToolName = (typeof BOT_TOOL_NAMES)[number];
  * run without a permission prompt. Asking another bot is left to the bot's
  * "Contact other bots" setting.
  */
-export const QUIET_TOOLS: readonly BotToolName[] = ["list_bots", "check_chat", "search_chats", "get_setup", "propose_skill", "propose_routine", "propose_changes", "connect_app", "show_card", "list_routines"];
+export const QUIET_TOOLS: readonly BotToolName[] = ["list_bots", "check_chat", "search_chats", "get_setup", "propose_skill", "propose_routine", "propose_changes", "show_card", "list_routines"];
 
 /**
  * The bot tool a timeline tool call is, whatever the provider calls it:

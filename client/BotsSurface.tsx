@@ -23,6 +23,7 @@ import { useBotHost, useChatInvalidation, useHostResolver, useProviders, type Lo
 import { takeIntent } from "./intent";
 import { LibraryView } from "./library/LibraryView";
 import { LibraryNavigation, type LibraryTarget } from "./navigation";
+import { PendingScreen } from "./PendingScreen";
 import { chatScreen, chatSelectionKey, libraryScreen as libraryRoute, libraryTarget, startedChat, rememberStartedChat, claimAutomaticChat, retryAutomaticChat, parentScreen, teamMapScreen, type BotScreen } from "./screen-navigation";
 import { Splash } from "./Splash";
 import { TeamMap } from "./teams/TeamMap";
@@ -101,6 +102,8 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   const [creating, setCreating] = useState(false);
   /** The team map replaces the chat pane while open. */
   const [teamMap, setTeamMap] = useState(screen === "bot-teams");
+  /** 跨 Bot 的只读待处理列表替换聊天面板，不新增路由。 */
+  const [pendingView, setPendingView] = useState(false);
   const [editingTeam, setEditingTeam] = useState<BotGroup | "new" | null>(null);
   const [teamFile, setTeamFile] = useState(false);
   /** Skills & Tools replaces the bot list and chat while open; `target` is its page (null: the list, on compact). */
@@ -113,6 +116,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
     setSelection(initialSelection());
     setPanel(initialPanel());
     setTeamMap(screen === "bot-teams");
+    setPendingView(false);
     setLibraryView(screen === "bot-library" || screen === "bot-library-item" ? { target: libraryTarget(params) } : null);
   }, [routeKey]);
   const [renaming, setRenaming] = useState<Bot | null>(null);
@@ -130,7 +134,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   const [dragWidths, setDragWidths] = useState<{ list?: number; panel?: number }>({});
   // Re-renders the whole surface when platform accessibility text scaling changes.
   const typeVersion = useTypeScale();
-  useChatInvalidation();
+  useChatInvalidation(localHost);
 
   // ------------------------------------------------------------ persistence
   const draftsRef = useRef(drafts);
@@ -219,8 +223,8 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   // the settings list, then the settings, Skills & Tools (page, then list), and on phones the
   // team map or a chat back to the bot list. Android's Back and the phone swipes use it; with
   // nothing left to step back from, Back leaves the plugin.
-  const back = useRef({ panel, compact: layout.compact, selection, teamMap, libraryView });
-  back.current = { panel, compact: layout.compact, selection, teamMap, libraryView };
+  const back = useRef({ panel, compact: layout.compact, selection, teamMap, pendingView, libraryView });
+  back.current = { panel, compact: layout.compact, selection, teamMap, pendingView, libraryView };
   const goBack = (): boolean => {
     const state = back.current;
     if (state.libraryView) {
@@ -229,6 +233,10 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
     }
     if (state.panel.open) {
       setPanel(state.panel.section ? { open: true, section: null } : { open: false, section: null });
+      return true;
+    }
+    if (state.pendingView) {
+      setPendingView(false);
       return true;
     }
     if (!state.compact) return false;
@@ -310,6 +318,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
     }
     setSelection(next);
     setTeamMap(false);
+    setPendingView(false);
   };
 
   const openPanel = (bot: Bot, section: SectionId | null) => {
@@ -580,6 +589,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
       onDisplayMenu={openDisplayMenu}
       onEditTeam={setEditingTeam}
       onTeamMap={() => routed ? openScreen!(teamMapScreen()) : setTeamMap(true)}
+      onPending={() => setPendingView(true)}
     />
   );
 
@@ -617,7 +627,16 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
     />
   ) : null;
 
-  const pane = teamMap ? (
+  const pane = pendingView ? (
+    <PendingScreen
+      colors={colors}
+      bots={allBots}
+      compact={layout.compact}
+      bottomInset={bottomInset}
+      onBack={layout.compact ? () => setPendingView(false) : undefined}
+      onOpen={(item) => select({ botId: item.botId, chatId: item.agentId })}
+    />
+  ) : teamMap ? (
     <TeamMap
       colors={colors}
       groups={groups}
@@ -705,7 +724,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
       {routed ? (
         <View ref={paneRef} collapsable={false} style={{ flex: 1 }}>
           {screen !== "bots" ? <MobileNavigation colors={colors} screen={screen} params={params} openScreen={openScreen!} /> : null}
-          {libraryScreen ?? settingsPanel ?? (selection || teamMap ? pane : (
+          {libraryScreen ?? settingsPanel ?? (selection || teamMap || pendingView ? pane : (
             <>
               {tabProps ? <TeamTabSwitcher {...tabProps} /> : null}
               {sidebar}
@@ -716,7 +735,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
         <View ref={paneRef} collapsable={false} style={{ flex: 1 }}>
           {tabProps ? <TeamTabSwitcher {...tabProps} /> : null}
           {sidebar}
-          {selection || teamMap ? <SlideOver onClose={() => (teamMap ? setTeamMap(false) : setSelection(null))}>{pane}</SlideOver> : null}
+          {selection || teamMap || pendingView ? <SlideOver onClose={() => (pendingView ? setPendingView(false) : teamMap ? setTeamMap(false) : setSelection(null))}>{pane}</SlideOver> : null}
           {settingsPanel ? (
             <SlideOver onClose={() => setPanel({ open: false, section: null })} onBack={() => (panel.section ? goBack() : false)}>
               {settingsPanel}
@@ -867,7 +886,7 @@ interface SelectedChatProps {
 
 function SelectedChat({ colors, bot, library, selection, selectionIdentity, localHost, panelOpen, hostHeader, layout, keyboardOpen, typeVersion, onBack, onBotMenu, onTogglePanel, onStarted, onOpenChat, onOpenBotChat }: SelectedChatProps) {
   const host = useBotHost(bot.hostId, localHost);
-  const chat = useChat(host.api, selection.chatId, host.isLocal);
+  const chat = useChat(host.api, selection.chatId, host.isLocal, host.key);
   const ensureHome = useRpc(ensureBotHomeRpc);
   const compose = useRpc(systemPromptRpc);
   const mountServers = useRpc(mountRpc);

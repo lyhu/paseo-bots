@@ -1,0 +1,23 @@
+# 任务目录示意。每个 job 只能有一个触发源；漏跑检测只信 every / intervalMs。
+version: 1
+jobs:
+  - jobKey: checkout-prod-daily-review
+    projectKey: checkout
+    environment: prod
+    trigger: daemon-schedule
+    triggerRef: checkout-prod-daily-review
+    cron: '0 9 * * *'
+    every: 24h
+    timezone: Asia/Shanghai
+    owner: payments-oncall
+    graceMs: 1800000
+    overlap: skip
+    expectedOutput: 每日巡检摘要
+  - jobKey: checkout-test-contract
+    projectKey: checkout
+    environment: test
+    trigger: external
+    triggerRef: ci-nightly
+    every: 2h
+    owner: payments-oncall
+    overlap: queue

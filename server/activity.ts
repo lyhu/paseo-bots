@@ -21,22 +21,33 @@ export async function turnEnded(host: BotsHost, journal: MemoryJournal, schedule
   if (!chat) return;
   const { botId } = chat;
   const title = chat.title?.trim() || agent.title?.trim() || "Untitled chat";
-  await journal.end(botId, { id: agent.id, title });
-  const { reply, tools } = lastTurn(await latestItems(host, agent.id));
-  if (chat.routineId) await scheduler.finished(chat.routineId, agent.id, outcome, reply);
+  const items = await latestItems(host, agent.id);
+  const { reply, tools } = items ? lastTurn(items) : { reply: "", tools: [] as string[] };
+  // The run's real outcome is business state, so it is recorded before the
+  // journal and daily log: a helper that can't be written must not swallow it.
+  if (chat.routineId) {
+    // `null` says the reply couldn't be read back: the status is real, the summary is owed.
+    await scheduler.finished(chat.routineId, agent.id, outcome, items ? reply : null)
+      .catch((error: unknown) => console.error("paseo-bots: couldn't record a routine run's result", error));
+  }
+  await journal.end(botId, { id: agent.id, title })
+    .catch((error: unknown) => console.error("paseo-bots: couldn't journal a turn's memory changes", error));
   if (outcome.kind === "canceled") return;
   const line = logLine({ at: new Date(), chat: title, reply, tools, failure: outcome.kind === "failed" ? outcome.error.message : null });
-  if (line) await appendDailyLog(botId, line);
+  if (line) await appendDailyLog(botId, line)
+    .catch((error: unknown) => console.error("paseo-bots: couldn't add a line to the daily log", error));
 }
 
 /**
  * The newest items of a chat, read back from Paseo: since Paseo 0.13 the turn-ended hook's
- * own `timeline` is always empty. Empty when the chat can't be read.
+ * own `timeline` is always empty. Null when the chat can't be read, so callers can
+ * tell "no summary yet" from "the turn had no reply".
  */
-async function latestItems(host: BotsHost, agentId: string): Promise<{ type: string; text?: unknown; name?: unknown }[]> {
+async function latestItems(host: BotsHost, agentId: string): Promise<{ type: string; text?: unknown; name?: unknown }[] | null> {
   const page = await host.paseo?.agents
     .ref(agentId)
     .timeline.refetch({ direction: "tail", projection: "projected", limit: TURN_TAIL })
     .catch(() => null);
-  return (page?.entries ?? []).map((entry) => entry.item as { type: string; text?: unknown; name?: unknown });
+  if (!page) return null;
+  return (page.entries ?? []).map((entry) => entry.item as { type: string; text?: unknown; name?: unknown });
 }

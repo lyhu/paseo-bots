@@ -1,6 +1,8 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { BotGroupSchema, BotMcpServerSchema, BotSchema, McpServerConfigSchema, McpToolSchema, TeamFileTeamSchema } from "./bot";
+import { FleetApplyResultSchema, FleetPlanResultSchema } from "./fleet";
+import { PendingItemSchema } from "./pending";
 import { ProposalSchema, ProposalSkillSchema } from "./proposals";
 
 const BotId = z.string().regex(/^[a-z0-9-]+$/);
@@ -146,6 +148,21 @@ export const mcpSourcesRpc = defineRpc({
   output: z.object({ sources: z.array(z.object({ label: z.string(), count: z.number(), json: z.string() })) }),
 });
 
+/**
+ * Where the run's card in the results chat stands. The obligation is saved with
+ * the run itself, so a card whose last write failed is retried after a restart
+ * without re-running the routine. Absent until a finished run's card is due.
+ */
+export const RoutineRunDeliverySchema = z.object({
+  state: z.enum(["pending", "delivered", "undeliverable"]),
+  attempts: z.number().int().min(0),
+  lastAttemptAt: z.string().nullable(),
+  nextAttemptAt: z.string().nullable(),
+  lastError: z.string().nullable(),
+  deliveredAt: z.string().nullable(),
+});
+export type RoutineRunDelivery = z.infer<typeof RoutineRunDeliverySchema>;
+
 /** One run of a routine, like Paseo's ScheduleRun. */
 export const RoutineRunSchema = z.object({
   id: z.string(),
@@ -158,12 +175,25 @@ export const RoutineRunSchema = z.object({
   agentId: z.string().nullable(),
   /** The start of the bot's reply once the run finished. */
   output: z.string().nullable(),
+  /** The run finished, but its reply couldn't be read back yet: the status is real, the summary is owed. */
+  outputPending: z.boolean().optional(),
   error: z.string().nullable(),
+  /** The results-chat card's delivery state; absent for runs without a results chat. */
+  delivery: RoutineRunDeliverySchema.optional(),
 });
 export type RoutineRun = z.infer<typeof RoutineRunSchema>;
 
+/** A webhook request already accepted for a routine: same source, key and body must not start a second run. */
+export const RoutineWebhookRequestSchema = z.object({
+  runId: z.string(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  source: z.string(),
+  at: z.string(),
+});
+export type RoutineWebhookRequest = z.infer<typeof RoutineWebhookRequestSchema>;
+
 /** A run's card in the routine's results chat: a plugin timeline item that's replaced (same id) when the run finishes. */
-export const RoutineRunCardSchema = RoutineRunSchema.pick({ trigger: true, scheduledFor: true, status: true, agentId: true, output: true, error: true }).extend({ routineName: z.string() });
+export const RoutineRunCardSchema = RoutineRunSchema.pick({ trigger: true, scheduledFor: true, status: true, agentId: true, output: true, outputPending: true, error: true }).extend({ routineName: z.string() });
 export type RoutineRunCard = z.infer<typeof RoutineRunCardSchema>;
 export const ROUTINE_RUN_CARD = { kind: "routine-run", version: 1 } as const;
 
@@ -174,6 +204,8 @@ export const RoutineRecordSchema = z.object({
   runs: z.array(RoutineRunSchema),
   /** Hashes of manual tool requests survive history trimming, so an old retry never reruns work. */
   manualRequests: z.record(z.string(), z.string()).optional(),
+  /** Webhook requests by receipt (source + key), so a retried delivery never starts a second run. */
+  webhookRequests: z.record(z.string(), RoutineWebhookRequestSchema).optional(),
 });
 export type RoutineRecord = z.infer<typeof RoutineRecordSchema>;
 
@@ -364,6 +396,24 @@ export const proposalDismissRpc = defineRpc({
   output: z.object({ proposal: ProposalSchema }),
 });
 
+// ---------------------------------------------------------------- pending work
+
+/**
+ * 跨 Bot 的只读待处理列表：宿主 pending permission、插件 pending proposal、
+ * 等待用户回答的 interaction。`coverage` 标明每一类是否读取成功；
+ * `remoteSkipped` 是运行在其他宿主、本机无法枚举的 Bot 数量。
+ */
+export const pendingListRpc = defineRpc({
+  name: "bots.pending.list",
+  input: z.object({ botId: z.string().min(1).max(200).optional() }),
+  output: z.object({
+    generatedAt: z.string(),
+    coverage: z.object({ permissions: z.boolean(), proposals: z.boolean(), interactions: z.boolean() }),
+    remoteSkipped: z.number().int().nonnegative(),
+    items: z.array(PendingItemSchema),
+  }),
+});
+
 // ---------------------------------------------------------------- allowed commands
 
 const CommandRuleSchema = z.object({ id: z.string(), command: z.string(), cwd: z.string() });
@@ -385,4 +435,26 @@ export const commandRemoveRpc = defineRpc({
   name: "bots.commands.remove",
   input: z.object({ botId: BotId, id: z.string() }),
   output: z.object({ ok: z.boolean() }),
+});
+
+// ---------------------------------------------------------------- fleet
+
+const FleetEndpoints = z.record(z.string().min(1).max(200), z.string().min(1).max(500)).default({});
+const FleetPlanIssues = z.array(z.object({ severity: z.enum(["error", "warning"]), address: z.string(), message: z.string() }));
+
+/**
+ * Reads the daemons a manifest names and reports what would change. Endpoints
+ * arrive with the call because the manifest never holds a host or a credential.
+ */
+export const fleetPlanRpc = defineRpc({
+  name: "bots.fleet.plan",
+  input: z.object({ manifest: z.string().min(1).max(1_000_000), endpoints: FleetEndpoints }),
+  output: z.object({ plan: FleetPlanResultSchema.nullable(), issues: FleetPlanIssues }),
+});
+
+/** Executes a plan's creates and updates. `confirm` makes the write deliberate. */
+export const fleetApplyRpc = defineRpc({
+  name: "bots.fleet.apply",
+  input: z.object({ manifest: z.string().min(1).max(1_000_000), endpoints: FleetEndpoints, confirm: z.literal(true) }),
+  output: z.object({ applied: FleetApplyResultSchema.nullable(), issues: FleetPlanIssues }),
 });

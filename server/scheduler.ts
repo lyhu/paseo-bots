@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile, rename, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { PaseoApi } from "./paseo";
@@ -7,7 +7,7 @@ import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { foldText } from "../shared/activity";
 import { BOT_LABEL, type Bot, type Routine } from "../shared/bot";
 import { ROUTINE_LABEL } from "../shared/chat";
-import { ROUTINE_RUN_CARD, RoutineRecordSchema, type RoutineRecord, type RoutineRun, type RoutineRunCard } from "../shared/rpc";
+import { ROUTINE_RUN_CARD, RoutineRecordSchema, type RoutineRecord, type RoutineRun, type RoutineRunCard, type RoutineRunDelivery } from "../shared/rpc";
 import { decide, localTimeZone } from "../shared/routines";
 import { newUuid } from "../shared/uuid";
 import { pluginDataPath } from "./bot-home";
@@ -24,13 +24,33 @@ const WEBHOOK_TEXT_MAX = 48_000;
 /** OpenMausBot's webhook limits: 10 calls a minute, and at most 3 runs still working. */
 const WEBHOOK_CALLS_PER_MINUTE = 10;
 const WEBHOOK_UNFINISHED = 3;
+/** Results-chat cards are retried with a widening gap; a permanently unreachable chat is reported, not retried forever. */
+const DELIVERY_MAX_ATTEMPTS = 10;
+const DELIVERY_BACKOFF_MS = 30_000;
+const DELIVERY_BACKOFF_MAX_MS = 30 * 60_000;
+const WEBHOOK_REQUESTS_MAX = 1_000;
 
 type Records = Record<string, RoutineRecord>;
 type Trigger = RoutineRun["trigger"];
 const EMPTY_RECORD: RoutineRecord = { lastRunAt: null, runs: [] };
 
+/** A webhook key already used for this routine with a different body: the sender must not get a second run. */
+export class RoutineWebhookConflict extends Error {}
+/** A webhook key is remembered but its run aged out of history, so the outcome cannot be replayed. */
+export class RoutineWebhookUnverifiable extends Error {
+  constructor(readonly runId: string) { super(`This webhook request already started run ${runId}, which is no longer in the retained history. It will not be run again; check the routine's history or ask the sender to use a new key.`); }
+}
+
 function retainRuns(runs: RoutineRun[]): RoutineRun[] {
-  return runs.filter((entry, index) => entry.status === "running" || index >= runs.length - KEEP_RUNS);
+  // A card still owed must survive trimming: the delivery obligation is the only
+  // record that the results chat has not been told how the run ended.
+  return runs.filter((entry, index) => entry.status === "running" || entry.delivery?.state === "pending" || index >= runs.length - KEEP_RUNS);
+}
+
+/** A finished run's card is owed now; an attempt already queued keeps its own backoff and count. */
+function owedDelivery(previous: RoutineRunDelivery | undefined, at: string): RoutineRunDelivery {
+  if (previous?.state === "pending") return previous;
+  return { state: "pending", attempts: 0, lastAttemptAt: previous?.lastAttemptAt ?? null, nextAttemptAt: at, lastError: null, deliveredAt: null };
 }
 
 interface LegacyState {
@@ -42,6 +62,18 @@ interface LegacyState {
 
 const recordsPath = () => join(pluginDataPath(), "routines.json");
 const hooksPath = () => join(pluginDataPath(), "webhooks.json");
+/** Completion events whose state write failed, kept until it can be applied. */
+const finishesPath = () => join(pluginDataPath(), "routine-finishes");
+const PENDING_FINISH_MAX_BYTES = 64 * 1024;
+
+/** What a turn-ended hook saw, saved when the truthful state could not be written. */
+interface PendingFinish {
+  routineId: string;
+  agentId: string;
+  outcome: PluginTurnOutcome;
+  reply: string | null;
+  capturedAt: string;
+}
 
 /** routines.json kept only the last run before run history; those become a one-run history. */
 function upgrade(entry: RoutineRecord | LegacyState): RoutineRecord {
@@ -117,7 +149,7 @@ export class RoutineScheduler {
   private readonly detach: () => void;
   private readonly detachRoutines: () => void;
   private activeTick: Promise<void> | null = null;
-  private readonly starts = new Set<Promise<RoutineRun>>();
+  private readonly starts = new Set<Promise<unknown>>();
   private readonly launching = new Set<string>();
   private hooksQueue: Promise<unknown> = Promise.resolve();
   private queue: Promise<unknown> = Promise.resolve();
@@ -133,6 +165,8 @@ export class RoutineScheduler {
     this.detachRoutines = host.attachRoutines(this);
     this.detach = host.onAttach(() => {
       if (this.stopped || options.autoStart === false) return;
+      // Whatever the last process owed the results chats is delivered before new work.
+      void this.resume().catch((error: unknown) => console.error("paseo-bots: couldn't resume routine delivery", error));
       if (this.timer) return;
       const tick = () => { this.activeTick = this.tick(); };
       this.timer = setInterval(tick, TICK_MS);
@@ -189,7 +223,7 @@ export class RoutineScheduler {
     if (requestKey !== undefined && (!requestKey.trim() || requestKey.length > 300)) throw new Error("Give this request a nonempty key of at most 300 characters.");
     const { bot, routine } = await this.find(botId, routineId);
     const receipt = requestKey === undefined ? undefined : createHash("sha256").update(`${botId}\0${routineId}\0${requestKey}`).digest("hex");
-    return { run: await this.run(bot, routine, "manual", new Date(), undefined, receipt) };
+    return { run: (await this.run(bot, routine, "manual", new Date(), undefined, receipt)).run };
   }
 
   /** Stop only this routine's recorded run, keeping its chat and history available. */
@@ -245,7 +279,7 @@ export class RoutineScheduler {
       if (found.status === "running") Object.assign(found, { status: "canceled", endedAt: new Date().toISOString(), error: "Stopped at the user's request." });
       return { ...found };
     });
-    await this.postCard(routine, latest);
+    await this.deliverCard(routine, latest);
     return { run: latest, sessionReopened };
   }
 
@@ -268,24 +302,71 @@ export class RoutineScheduler {
     return { url: `http://127.0.0.1:${port}/hooks/${routineId}/${secret}` };
   }
 
-  /** A routine chat's turn ended: record how its run went and update the run's card. */
-  async finished(routineId: string, agentId: string, outcome: PluginTurnOutcome, reply: string): Promise<void> {
+  /**
+   * A routine chat's turn ended: record how its run went and update the run's card.
+   * `reply` is null when the chat couldn't be read back; the run's real status is
+   * still saved, and the summary is marked as owed rather than invented.
+   */
+  async finished(routineId: string, agentId: string, outcome: PluginTurnOutcome, reply: string | null): Promise<void> {
     const waiting = (record: RoutineRecord | undefined) => [...(record?.runs ?? [])].reverse().find((entry) => entry.agentId === agentId && entry.status === "running");
     // Later turns in a run's chat are just chatting; only the run's own turn counts.
     if (!waiting((await this.status()).routines[routineId])) return;
-    const run = await this.update((records) => {
-      const found = waiting(records[routineId]);
-      if (!found) return null;
-      Object.assign(found, {
-        endedAt: new Date().toISOString(),
-        status: outcome.kind === "completed" ? "succeeded" : outcome.kind === "canceled" ? "canceled" : "failed",
-        output: reply.trim() ? foldText(reply, 400) : null,
-        error: outcome.kind === "failed" ? outcome.error.message : outcome.kind === "canceled" ? "Stopped before it finished." : null,
+    const routine = (await this.host.bots()).flatMap((bot) => bot.archived ? [] : bot.routines).find((entry) => entry.id === routineId);
+    let run: RoutineRun | null;
+    try {
+      run = await this.update((records) => {
+        const found = waiting(records[routineId]);
+        if (!found) return null;
+        const endedAt = new Date().toISOString();
+        const text = reply?.trim() ?? "";
+        Object.assign(found, {
+          endedAt,
+          status: outcome.kind === "completed" ? "succeeded" : outcome.kind === "canceled" ? "canceled" : "failed",
+          output: text ? foldText(text, 400) : null,
+          outputPending: reply === null && outcome.kind === "completed",
+          error: outcome.kind === "failed" ? outcome.error.message : outcome.kind === "canceled" ? "Stopped before it finished." : null,
+          // The delivery obligation is written in the same atomic replacement as the
+          // terminal state: no crash window leaves a finished run without its card.
+          ...(routine?.resultsChatId ? { delivery: owedDelivery(found.delivery, endedAt) } : {}),
+        });
+        return { ...found };
       });
-      return { ...found };
-    });
-    const routine = (await this.host.bots()).flatMap((bot) => bot.routines).find((entry) => entry.id === routineId);
-    if (run && routine) await this.postCard(routine, run);
+    } catch (error) {
+      // The business outcome is too important to lose to a failed write: keep a
+      // replayable event, then report the failure to the hook's logger.
+      await this.captureFinish({ routineId, agentId, outcome, reply, capturedAt: new Date().toISOString() })
+        .catch((saveError: unknown) => console.error("paseo-bots: couldn't save a routine completion event", saveError));
+      throw error;
+    }
+    if (run && routine) await this.deliverCard(routine, run);
+  }
+
+  /** Saves a turn's completion so a later start can apply it instead of guessing from timeouts. */
+  private async captureFinish(event: PendingFinish): Promise<void> {
+    const id = createHash("sha256").update(`${event.routineId}\0${event.agentId}`).digest("hex");
+    await mkdir(finishesPath(), { recursive: true });
+    await writeJson(join(finishesPath(), `${id}.json`), event);
+  }
+
+  /** Applies completion events saved while writes were failing; safe to repeat. */
+  private async replayFinishes(): Promise<void> {
+    if (this.stopped) return;
+    const names = await readdir(finishesPath()).catch(() => [] as string[]);
+    for (const name of names) {
+      if (this.stopped) return;
+      if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+      const path = join(finishesPath(), name);
+      try {
+        const text = await readFile(path, "utf8");
+        if (text.length > PENDING_FINISH_MAX_BYTES) throw new Error("The saved completion event is too large.");
+        const saved = JSON.parse(text) as PendingFinish;
+        if (typeof saved.routineId !== "string" || typeof saved.agentId !== "string" || !saved.outcome) throw new Error("The saved completion event is invalid.");
+        await this.finished(saved.routineId, saved.agentId, saved.outcome, saved.reply ?? null);
+        await rm(path, { force: true });
+      } catch (error) {
+        console.error("paseo-bots: couldn't apply a saved routine completion", error);
+      }
+    }
   }
 
   private async find(botId: string, routineId: string, needsPrompt = true): Promise<{ bot: Bot; routine: Routine }> {
@@ -312,17 +393,18 @@ export class RoutineScheduler {
   }
 
   /** Starts a run in a new chat, or records why it didn't; the results chat gets a card either way. */
-  private run(bot: Bot, routine: Routine, trigger: Trigger, due: Date, event?: WebhookEvent, receipt?: string): Promise<RoutineRun> {
+  private run(bot: Bot, routine: Routine, trigger: Trigger, due: Date, event?: WebhookEvent, receipt?: string, idempotency?: { receipt: string; digest: string; source: string }): Promise<{ run: RoutineRun; replayed: boolean }> {
     if (this.stopped) return Promise.reject(new Error("The routine scheduler has stopped."));
-    const pending = this.startRun(bot, routine, trigger, due, event, receipt);
+    const pending = this.startRun(bot, routine, trigger, due, event, receipt, idempotency);
     this.starts.add(pending);
     void pending.finally(() => this.starts.delete(pending)).catch(() => {});
     return pending;
   }
 
-  private async startRun(bot: Bot, routine: Routine, trigger: Trigger, due: Date, event?: WebhookEvent, receipt?: string): Promise<RoutineRun> {
+  private async startRun(bot: Bot, routine: Routine, trigger: Trigger, due: Date, event?: WebhookEvent, receipt?: string, idempotency?: { receipt: string; digest: string; source: string }): Promise<{ run: RoutineRun; replayed: boolean }> {
     let launch = false;
     let reserved: string | null = null;
+    let replayed = false;
     const run = await this.update(async (records) => {
       if (this.stopped) throw new Error("The routine scheduler has stopped.");
       const record = records[routine.id] ?? { ...EMPTY_RECORD, runs: [] };
@@ -334,6 +416,17 @@ export class RoutineScheduler {
         return { ...previous };
       }
       if (receipt && Object.keys(record.manualRequests ?? {}).length >= 10_000) throw new Error("This routine has reached its limit of 10,000 remembered manual tool requests. It can still run on its schedule or from the routine's Run now button.");
+      if (idempotency) {
+        const previous = record.webhookRequests?.[idempotency.receipt];
+        if (previous) {
+          // The same source, key and body is one request: answer with its run instead of starting another.
+          if (previous.digest !== idempotency.digest) throw new RoutineWebhookConflict("This routine already accepted that idempotency key with different content. Use a new key for a new request.");
+          const prior = record.runs.find((entry) => entry.id === previous.runId);
+          if (!prior) throw new RoutineWebhookUnverifiable(previous.runId);
+          replayed = true;
+          return { ...prior };
+        }
+      }
       // A repeated tick must not dispatch the same scheduled occurrence twice.
       if (trigger === "schedule" && record.lastRunAt && Date.parse(record.lastRunAt) >= due.getTime()) {
         return record.runs.at(-1)!;
@@ -356,7 +449,21 @@ export class RoutineScheduler {
           }
         }
         if (busy >= limit) Object.assign(run, { status: "skipped-busy", endedAt: now, agentId: null });
-        else { this.launching.add(run.id); reserved = run.id; launch = true; }
+        else {
+          this.launching.add(run.id);
+          reserved = run.id;
+          launch = true;
+          // Reserve the request key before any work starts: a concurrent delivery
+          // waits on this same write and reads the reservation, never launching twice.
+          if (idempotency) {
+            const requests = (record.webhookRequests ??= {});
+            requests[idempotency.receipt] = { runId: run.id, digest: idempotency.digest, source: idempotency.source, at: now };
+            const receipts = Object.entries(requests);
+            if (receipts.length > WEBHOOK_REQUESTS_MAX) {
+              for (const [key] of receipts.sort((left, right) => Date.parse(left[1].at) - Date.parse(right[1].at)).slice(0, receipts.length - WEBHOOK_REQUESTS_MAX)) delete requests[key];
+            }
+          }
+        }
       } catch (error) {
         Object.assign(run, { status: "failed", endedAt: now, agentId: null, error: error instanceof Error ? error.message : String(error) });
       }
@@ -367,34 +474,36 @@ export class RoutineScheduler {
       if (reserved) this.launching.delete(reserved);
       throw error;
     });
-    if (!launch) { await this.postCard(routine, run); return run; }
+    if (!launch) { await this.deliverCard(routine, run); return { run, replayed }; }
     try {
       if (this.stopped) throw new Error("Paseo stopped before this run could start.");
       const agentId = await this.newChat(bot, routine, runPrompt(routine, event), run.agentId!);
       // Reserve the agent ID on disk before starting it: an immediate turn-ended
       // hook can now find this run, even before create() returns.
-      return await this.update((records) => {
+      const saved = await this.update((records) => {
         const found = records[routine.id]?.runs.find((entry) => entry.id === run.id);
         if (!found) throw new Error("The run's saved history is missing.");
         found.agentId = agentId;
         return { ...found };
       });
+      return { run: saved, replayed };
     } catch (error) {
-      return await this.update((records) => {
+      const failed = await this.update((records) => {
         const found = records[routine.id]?.runs.find((entry) => entry.id === run.id);
         if (!found) throw error;
         if (found.status === "running") Object.assign(found, { status: "failed", endedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) });
         return { ...found };
       });
+      return { run: failed, replayed };
     } finally {
       this.launching.delete(run.id);
       const latest = (await this.status()).routines[routine.id]?.runs.find((entry) => entry.id === run.id);
-      if (latest) await this.postCard(routine, latest);
+      if (latest) await this.deliverCard(routine, latest);
     }
   }
 
   /** Puts (or updates) the run's card in the routine's results chat. */
-  private async postCard(routine: Routine, run: RoutineRun): Promise<void> {
+  private async deliverCard(routine: Routine, run: RoutineRun): Promise<void> {
     if (!routine.resultsChatId || !this.paseo || run.status === "skipped-busy") return;
     const chatId = routine.resultsChatId;
     const paseo = this.paseo;
@@ -403,13 +512,76 @@ export class RoutineScheduler {
       // Projection writes may arrive while the agent finishes. Read the newest
       // durable state and serialize append calls so a slow "running" write
       // cannot arrive after the final result and leave the card stuck.
-      const current = (await this.status()).routines[routine.id]?.runs.find((entry) => entry.id === run.id) ?? run;
-      const data: RoutineRunCard = { routineName: routine.name, trigger: current.trigger, scheduledFor: current.scheduledFor, status: current.status, agentId: current.agentId, output: current.output, error: current.error };
-      await paseo.agents.ref(chatId).timeline.append({ type: "plugin", id: current.id, ...ROUTINE_RUN_CARD, data: { ...data } });
-    }).catch((error: unknown) => console.error("paseo-bots: couldn't post a routine result", error));
+      const current = (await this.status()).routines[routine.id]?.runs.find((entry) => entry.id === run.id);
+      if (!current || current.status === "skipped-busy") return;
+      if (current.delivery?.state === "delivered") return;
+      const data: RoutineRunCard = { routineName: routine.name, trigger: current.trigger, scheduledFor: current.scheduledFor, status: current.status, agentId: current.agentId, output: current.output, outputPending: current.outputPending, error: current.error };
+      try {
+        await paseo.agents.ref(chatId).timeline.append({ type: "plugin", id: current.id, ...ROUTINE_RUN_CARD, data: { ...data } });
+        // A running card is a live projection, not a delivery obligation.
+        if (current.status !== "running") await this.settleDelivery(routine.id, run.id, "delivered");
+      } catch (error) {
+        const attempts = (current.delivery?.attempts ?? 0) + 1;
+        if (current.status !== "running") await this.settleDelivery(routine.id, run.id, "failed", attempts, error).catch((settleError: unknown) => console.error("paseo-bots: couldn't record a failed routine card", settleError));
+        console.error("paseo-bots: couldn't post a routine result", error);
+      }
+    });
     this.projections.set(key, task);
     await task;
     if (this.projections.get(key) === task) this.projections.delete(key);
+  }
+
+  /** Records the card's delivery outcome on the run; the run itself is never re-executed. */
+  private async settleDelivery(routineId: string, runId: string, state: "delivered" | "failed", attempts = 0, error?: unknown): Promise<void> {
+    const at = new Date();
+    await this.update((records) => {
+      const found = records[routineId]?.runs.find((entry) => entry.id === runId);
+      if (!found) return;
+      const previous = found.delivery ?? owedDelivery(undefined, at.toISOString());
+      const message = error instanceof Error ? error.message : error === undefined ? null : String(error);
+      found.delivery = state === "delivered"
+        ? { ...previous, state: "delivered", attempts: previous.attempts + attempts, lastAttemptAt: at.toISOString(), nextAttemptAt: null, lastError: null, deliveredAt: at.toISOString() }
+        : {
+          ...previous,
+          state: attempts >= DELIVERY_MAX_ATTEMPTS ? "undeliverable" : "pending",
+          attempts,
+          lastAttemptAt: at.toISOString(),
+          nextAttemptAt: attempts >= DELIVERY_MAX_ATTEMPTS ? null : new Date(at.getTime() + Math.min(DELIVERY_BACKOFF_MS * 2 ** Math.max(0, attempts - 1), DELIVERY_BACKOFF_MAX_MS)).toISOString(),
+          lastError: message?.slice(0, 500) ?? "The results chat could not be written.",
+        };
+    });
+  }
+
+  /**
+   * Replays cards whose last write failed and completion events saved while
+   * writes were failing: after a restart, a reconnect or on a slow retry. Only
+   * bookkeeping is repeated; no routine work is run again.
+   */
+  private async resume(): Promise<void> {
+    await this.replayFinishes();
+    // A restart retries its owed cards at once; the backoff is for one process.
+    await this.replayDeliveries(true);
+  }
+
+  /**
+   * Replays cards whose last write failed: after a restart, a reconnect or on a
+   * slow retry. Only the delivery is repeated; the routine's work is not.
+   */
+  private async replayDeliveries(force = false): Promise<void> {
+    if (this.stopped || !this.paseo) return;
+    const routines = new Map((await this.host.bots()).flatMap((bot) => bot.archived || bot.hostId ? [] : bot.routines).map((routine) => [routine.id, routine] as const));
+    const { routines: records } = await this.status();
+    const now = Date.now();
+    for (const [routineId, record] of Object.entries(records)) {
+      const routine = routines.get(routineId);
+      if (!routine?.resultsChatId) continue;
+      for (const run of record.runs) {
+        if (this.stopped) return;
+        if (run.delivery?.state !== "pending") continue;
+        if (!force && run.delivery.nextAttemptAt && Date.parse(run.delivery.nextAttemptAt) > now) continue;
+        await this.deliverCard(routine, { ...run });
+      }
+    }
   }
 
   private async tick(): Promise<void> {
@@ -442,6 +614,9 @@ export class RoutineScheduler {
     } catch (error) {
       console.error("paseo-bots: routine tick failed", error);
     } finally {
+      // Cards whose last write failed are retried on the same slow cadence.
+      await this.replayFinishes().catch((error: unknown) => console.error("paseo-bots: couldn't apply a saved routine completion", error));
+      await this.replayDeliveries().catch((error: unknown) => console.error("paseo-bots: couldn't retry routine delivery", error));
       this.ticking = false;
     }
   }
@@ -474,8 +649,41 @@ export class RoutineScheduler {
       return reply(413, { error: `Send at most ${WEBHOOK_BODY_MAX / 1024} KB.` }), true;
     }
     const event: WebhookEvent = { body, contentType: request.headers["content-type"] ?? null, receivedAt: new Date(now).toISOString() };
-    const run = await this.run(bot, routine, "webhook", new Date(now), event);
-    reply(run.status === "running" ? 202 : run.status === "skipped-busy" ? 429 : 500, { status: run.status, ...(run.agentId ? { chat: run.agentId } : {}), ...(run.error ? { error: run.error } : {}) });
+    const idempotency = webhookIdentity(request, body);
+    if (idempotency === null) return reply(400, { error: "Idempotency-Key must be a nonempty header of at most 300 characters." }), true;
+    try {
+      const { run, replayed } = await this.run(bot, routine, "webhook", new Date(now), event, undefined, idempotency ?? undefined);
+      // A replay answers with the run this key already started; it starts no new work.
+      reply(replayed ? 200 : run.status === "running" ? 202 : run.status === "skipped-busy" ? 429 : 500, {
+        status: run.status,
+        ...(replayed ? { replayed: true } : {}),
+        ...(run.agentId ? { chat: run.agentId } : {}),
+        ...(run.error ? { error: run.error } : {}),
+      });
+    } catch (error) {
+      if (error instanceof RoutineWebhookConflict) reply(409, { error: error.message, code: "idempotency-conflict" });
+      else if (error instanceof RoutineWebhookUnverifiable) reply(409, { error: error.message, code: "needs-review", runId: error.runId });
+      else reply(500, { error: error instanceof Error ? error.message : String(error) });
+    }
     return true;
   }
+}
+
+/**
+ * The webhook's optional idempotency identity: a receipt from the source and
+ * key, and the body's digest. A request without the header keeps the old
+ * "every call is a new run" behavior (undefined). null means the header is invalid.
+ */
+function webhookIdentity(request: IncomingMessage, body: string): { receipt: string; digest: string; source: string } | null | undefined {
+  const raw = request.headers["idempotency-key"];
+  const key = Array.isArray(raw) ? raw[0] : raw;
+  if (key === undefined) return undefined;
+  if (!key.trim() || key.length > 300) return null;
+  const sourceHeader = request.headers["x-webhook-source"];
+  const source = ((Array.isArray(sourceHeader) ? sourceHeader[0] : sourceHeader) ?? "webhook").trim().slice(0, 200) || "webhook";
+  return {
+    receipt: createHash("sha256").update(`${source}\0${key}`).digest("hex"),
+    digest: createHash("sha256").update(body).digest("hex"),
+    source,
+  };
 }

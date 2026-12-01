@@ -6,6 +6,8 @@ import { BOT_LABEL } from "../shared/bot";
 import { paseoToolsState, type PaseoToolsConfig } from "../shared/paseo-tools";
 import { listBotChats, type BotChat } from "./chat-directory";
 import { observeChatActivity } from "./chat-activity";
+import { botIdOfAgent, startChatSubscription } from "./chat-subscription";
+import { dropAgentTimelines } from "./chat/timeline-cache";
 
 export interface LocalHost {
   id: string;
@@ -105,36 +107,27 @@ export function useBotChats(host: BotHost, botId: string) {
 }
 
 /** Refetches chat lists shortly after any agent update, so chats routines start show up too. */
-export function useChatInvalidation() {
+export function useChatInvalidation(local: LocalHost) {
   const paseo = usePaseo();
   const queryClient = useQueryClient();
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let closed = false;
-    let subscription: { release(): Promise<void> } | null = null;
-    const unsubscribe = paseo.agents.subscribe((update) => {
-      if (update.kind === "upsert") observeChatActivity(paseo.agents.ref(update.agent).address.serverId, update.agent);
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void queryClient.invalidateQueries({ queryKey: ["paseo-bots", "chats"] });
-      }, 500);
-    });
-    // The daemon only sends agent updates to sessions that subscribed through a list request.
-    void paseo.agents
-      .list({ filter: { includeBackground: true }, page: { limit: 1 }, subscribe: {} })
-      .then((result) => {
-        if (closed) void result.subscription.release();
-        else subscription = result.subscription;
-      })
-      .catch(() => {});
-    return () => {
-      closed = true;
-      if (timer) clearTimeout(timer);
-      unsubscribe();
-      void subscription?.release();
-    };
-  }, [paseo, queryClient]);
+  const localId = local.id;
+  useEffect(() => startChatSubscription({
+    localHost: localId,
+    register: () => paseo.agents.list({ filter: { includeBackground: true }, page: { limit: 1 }, subscribe: {} }),
+    subscribe: (handler) => paseo.agents.subscribe((update) => {
+      if (update.kind === "upsert") {
+        observeChatActivity(paseo.agents.ref(update.agent).address.serverId, update.agent);
+        handler({ kind: "upsert", agentId: update.agent.id, hostKey: localId, botId: botIdOfAgent(update.agent, BOT_LABEL) });
+        return;
+      }
+      // A removed agent's chat is gone; its warm snapshot would only show a
+      // transcript that can no longer be loaded.
+      dropAgentTimelines(update.agentId);
+      handler({ kind: "remove", agentId: update.agentId });
+    }),
+    refreshAll: () => void queryClient.invalidateQueries({ queryKey: ["paseo-bots", "chats"] }),
+    refresh: (hostKey, botId) => void queryClient.invalidateQueries({ queryKey: botId ? ["paseo-bots", "chats", hostKey, botId] : ["paseo-bots", "chats", hostKey] }),
+  }), [paseo, queryClient, localId]);
 }
 
 /** The host's Paseo-tools settings for a provider, and a way to turn them on. */

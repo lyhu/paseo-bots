@@ -62,6 +62,11 @@ export async function getProposal(id: string): Promise<Proposal | null> {
   return (await load()).find((proposal) => proposal.id === id) ?? null;
 }
 
+/** 只读：仍在等待用户决定的提案，复用同一个全量读取。 */
+export async function listPendingProposals(): Promise<Proposal[]> {
+  return (await load()).filter((proposal) => proposal.status === "pending");
+}
+
 /** Preparing a skill never writes its file or marks the proposal accepted. */
 export async function prepareProposal(id: string, receiptIds: readonly string[] = []) {
   const proposals = await load();

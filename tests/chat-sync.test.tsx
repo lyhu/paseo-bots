@@ -1,6 +1,7 @@
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useChat, type ChatState } from "../client/useChat";
+import { clearTimelineCache } from "../client/chat/timeline-cache";
 import type { PaseoApi } from "../client/paseo";
 
 const restoreCards = vi.hoisted(() => vi.fn(async () => ({})));
@@ -13,7 +14,7 @@ const entry = (seq: number, type = "tool_call", text = `item ${seq}`) => ({
 });
 
 let root: ReactTestRenderer | undefined;
-afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; vi.useRealTimers(); restoreCards.mockReset(); });
+afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; vi.useRealTimers(); restoreCards.mockReset(); clearTimelineCache(); });
 
 async function mount(initial: ReturnType<typeof entry>[]) {
   let entries = initial;
