@@ -4,6 +4,17 @@
 
 **跨环境扩展**见第五节。它把上述“执行、交付、确认”从单机例程扩展到多台 Paseo：生产发现问题，开发提交修复，测试验证同一候选制品，发布系统按生产策略上线。附[可交互的流转图](incident-promotion.html)与[可复用的建环境 skill](../skills/paseo-env-bootstrap/SKILL.md)。
 
+### 实施进度总览（2026-12-01）
+
+| 阶段 | 范围 | 状态 | 说明 |
+|---|---|---|---|
+| 1 | 例程收尾、结果卡补送、webhook 幂等 | 已落地 | 见“已落地与验收证据（阶段 1）”；宿主同 ID 覆盖语义尚待在标准安装单独确认 |
+| 2 | 聊天温切缓存、目录订阅恢复 | 已落地 | 本机实测尾页 p50≈2.1ms / p95≈14.1ms；跨网络 host 的 p50/p95 未测 |
+| 3 | 工具契约一致性、提案卡恢复、委派稳定键 | 已落地 | 12 个工具名与处理器集合由测试强制相等，`connect_app` 已移除 |
+| 4 | 跨 Bot 只读待处理列表（侧栏 Inbox） | 已落地 | 真实宿主覆盖三项全 true；UI 目视确认需人工点击 |
+| 5 | 跨环境清单、协调器、CLI 适配器、定时与拨测 | 首版已落地 | 未连真实 daemon/CI/CD/监控，`bots.fleet.apply` 未在真实宿主执行 |
+| 文档与验证 | 对照文档、流转图、建环境 skill、全量门禁 | 已完成 | 67 文件 / 711 用例全过、`tsc` 0 错误，详见“全量验证记录” |
+
 ### 范围与验证方法
 
 - **Orca** 指 `/Users/lyhu/project/orca-main` 中的 Bots 子系统，连同它实际调用的原生会话、自动化、外部会话和客户端。目录没有 `.git`，包内版本字段为 `1.4.214`。将公开提交树与本地文件按 Git blob 哈希比对，Bot 宿主、自动化、外部会话、连接器、Bot 契约、CLI、桌面 Bot 组件等选取范围内的 **1,710 个文件全部一致**。下文以固定提交链接定位实现。用户帖中的版本是其运行版本。[Orca 源码基准](https://github.com/stablyai/orca/tree/b237edff44014632c0d2953a21c607e364ac3e0f)
@@ -84,6 +95,8 @@
 
 **预期效果**是同一结果在历史与聊天中最终一致，且能指出例外卡在哪一步。短期沿用 JSON 和单写者；若全局更新队列形成实测瓶颈，先把宿主查询移出长临界区，回写前复查版本。直接改成多条并行写同一个 JSON 文件会引入丢更新。[现有原子替换](https://github.com/oliexe/paseo-bots/blob/3a85a8d7f0340fff46376c6b202e818a33efb3f1/server/scheduler.ts#L66) · [历史保留规则](https://github.com/oliexe/paseo-bots/blob/3a85a8d7f0340fff46376c6b202e818a33efb3f1/server/scheduler.ts#L33) · [可参考的通知收敛逻辑](https://github.com/oliexe/paseo-bots/blob/3a85a8d7f0340fff46376c6b202e818a33efb3f1/server/handoff-notifications.ts#L129)
 
+**已落地与验收证据（阶段 1）。** 1A 统一在 `server/scheduler.ts` 的完成回调里先落业务终态：`RoutineRun.outputPending`（`shared/rpc.ts:179`）标出「状态为真、摘要欠着」，终态与待补摘要在同一次原子替换中写入，journal 与日志排在其后，因此辅助记录失败不会截断完成；同一 run/agent 的重复完成事件按保留最新版本合并，慢到的 running 投影不覆盖终态。1B 让结果卡待送与 run 同存：`RoutineRunDelivery`（`shared/rpc.ts:156-164`，`state` 为 pending/delivered/undeliverable，另有 attempts、nextAttemptAt、lastError、deliveredAt），`retainRuns` 明确让 `delivery.state === "pending"` 的记录在 30 条裁剪下存活，`deliverCard` 只确认本次版本，失败按指数退避重试、`DELIVERY_MAX_ATTEMPTS = 10` 后记 undeliverable，启动时的 `resume()` 与低频 `replayDeliveries()` 只补投卡片、不重跑任务。1C webhook 接受可选 `Idempotency-Key`：按 `source + key` 预留在 `RoutineRecord.webhookRequests`（`shared/rpc.ts:208`），同 key 同正文回放此前 runId，同 key 不同正文抛 `RoutineWebhookConflict`，记录已被裁剪时抛 `RoutineWebhookUnverifiable` 而不重跑，无 key 的发送者仍逐次触发。用例：`tests/routine-delivery.test.ts` 4 项（正文不可读仍保留真实 outcome、journal/日志失败不吞终态、重启后补投不重跑、待送卡不被裁剪）、`tests/webhook-idempotency.test.ts` 6 项（同 key 并发只启动一次、内容冲突拒绝、不同 key 仍是两件事、无 key 兼容、空 key 拒绝）、`tests/scheduler.test.ts`（迟到 running 卡不覆盖终态、完成与取消竞争、预留写盘失败释放）。**未覆盖**：「同一 ID 的 timeline append 可安全覆盖」目前只在插件自己的 fake 时间线与卡片 ID 约定上成立，尚未在标准 Paseo 安装上单独验证；接入不支持覆盖的宿主时应先按 ID 核对内容再写。
+
 ### 阶段 2 · 改善切换体验，修复目录订阅恢复（3–5 人日）
 
 - **先显示上次成功的窗口。** 为 `client/useChat.ts` 增加有界的内存尾页缓存，键包括安装/host、agentId 和可验证的 epoch。回到同一聊天先显示该快照，后台校正尾页与卡片；首次打开仍走当前路径。切换到别的 host 或聊天不得短暂展示前一聊天内容。遇 replacement、过期游标、归档或移除时清理；保持已加载历史窗口、滚动锚点和草稿语义。现有团队已修过导航后侧栏跳动，复用其回归场景。[侧栏定位 PR](https://github.com/oliexe/paseo-bots/pull/20) · [已有时间线回归测试](https://github.com/oliexe/paseo-bots/blob/3a85a8d7f0340fff46376c6b202e818a33efb3f1/tests/chat-sync.test.tsx#L74)
@@ -99,6 +112,8 @@
 - **给新委派可选的稳定请求键。** 在 `server/tools/bots.ts` 把“请求方聊天、key、目标 Bot、请求摘要”关联到预留的目标 chatId；续聊关联稳定 messageId。宿主响应丢失时先查该身份。保留完成回传的现有收据与 `contactBots` 的确认策略，回执重放前重查当前归属和可见性。验收覆盖相同 key 重试后仅一个工作聊天、有意用新 key 再次委派成功，以及同 key 改内容被拒绝。旧工具调用仍可省略 key；只有提供稳定 key 的调用方才获得重试承诺。
 
 **组织上的具体落点。** 新增文件应以实际出现的第二种职责命名，例如将结果卡投递从 scheduler 提为 `server/routine-result-delivery.ts`，将有第二个消费者的例程契约放入 `shared/routine-runs.ts`，从旧出口继续导出。其他 RPC 随各自功能修改时再按域移动。Paseo 已有 `shared/handoff.ts`、`shared/interaction.ts` 和 `server/tools/` 作先例。无需同时搬动所有组件、改名所有文件，或把已正常工作的 Markdown 记忆系统换成数据库。[现有分域契约](https://github.com/oliexe/paseo-bots/blob/3a85a8d7f0340fff46376c6b202e818a33efb3f1/shared/handoff.ts#L1) · [交互卡契约](https://github.com/oliexe/paseo-bots/blob/3a85a8d7f0340fff46376c6b202e818a33efb3f1/shared/interaction.ts#L1)
+
+**已落地与验收证据（阶段 3）。** 工具描述漂移已收口：`shared/bot-tools.ts` 的 `BOT_TOOL_NAMES` 是唯一名称表（12 项，已无 `connect_app`），`tests/tools.test.ts` 的「keeps the advertised tool names and the registered handlers identical」强制它与 `server/tools/index.ts` 的处理器集合相等，「only sends grants to providers that take exact grants」保留 claude/codex/opencode 的显式兼容规则。提案卡恢复改为按持久 proposalId：「finds the proposal behind a finished propose_skill call」覆盖工具结果投影缺失、后端仍有 pending 记录的情形。委派身份：`ask_bot` 支持可选请求键，把「请求方聊天 + key + 目标 Bot + 请求摘要」关联到预留的 chatId，续聊使用稳定 messageId；`tests/ask-bot-retry.test.ts` 4 项（同 key 同消息复用首个工作聊天、同 key 改内容被拒、宿主不可读时返回 unknown 而不是再派发一次、keyed 续聊固定 messageId）。**未按建议改名**：结果卡投递仍留在 `server/scheduler.ts`，因为目前只有一个写者和一个消费者，拆成独立文件只增加跳转，等出现第二个消费者时再提。
 
 ### 阶段 4 · 让用户找到真正需要处理的事（首版 3–5 人日，按需求进入）
 
@@ -194,6 +209,8 @@
 
 以上是 CLI 子命令示意。可执行工作流、完整参数与冲突处理见 skill。预期每次运行均先盘点、计算 create/update/reuse/conflict，再逐项提交并落下回执；断点恢复后重新计算，验收条件是对相同清单再跑一次 plan，创建和更新均为零。Paseo daemon 的开通、网络连通与运行身份由现有基础设施提供。[官方 CLI 参考](https://paseo.sh/docs/cli) · [远程连接前提](https://paseo.sh/docs/connectivity)
 
+**已落地与验收证据（阶段 5 首版）。** 契约层：`shared/fleet.ts`（清单 schema、`parseManifest`/`validateManifest`、逻辑地址 `project/environment/server/key`、`dependencyOrder` 依赖排序与环检测、`fingerprint` 漂移比对）、`shared/fleet-yaml.ts`（自带 YAML 子集解析，不引第三方依赖）、`shared/jobs.ts`（job 目录、`durationMs` 只认文档形式、漏跑/从未运行/不可核实三分、`alertForJobFinding` 与 `alertForProbe` 归一，采集器无数据单独成事件而不算服务故障）、`shared/incident.ts`（阶段状态机、attempt、candidate、证据与探针样本）。执行层：`server/fleet/bootstrap.ts` 的 plan/apply 只建缺失项、serverId 不符拒写、cadence 漂移原地更新、断点后重算收敛；`server/fleet/cli.ts` 用参数数组调用 `paseo`（不做 shell 拼接），`endpointRef` 在运行时映射为 `--host`；`server/fleet/coordinator.ts`（704 行）负责事件合并去重、状态机守卫、待发动作 outbox 与 unknown 对账、失败回滚与持续失败阻断、重启后接续；`server/fleet/state.ts` 与 `coordinator-store.ts` 是单写者存储；`server/fleet/simulated.ts` 是 CI/CD/拨测的确定性替身，协调器自身从不下「构建通过」或「发布成功」的判断。RPC 为 `bots.fleet.plan` 与 `bots.fleet.apply`：清单只描述期望，endpoints 随请求传入，凭据不进清单与回执，`apply` 需要调用方显式确认。用例：`tests/fleet-manifest.test.ts` 4 项、`tests/fleet-bootstrap.test.ts` 3 项（只建缺失、serverId 不符拒写、cadence 漂移更新）、`tests/fleet-coordinator.test.ts` 7 项、`tests/fleet-drill.test.ts` 4 项（一条告警走完开发→发布→回滚→复测结案、重启不二次发版、测试未过不发布、发布系统拒绝则阻断）、`tests/fleet-jobs.test.ts` 8 项；`skills/paseo-env-bootstrap/` 的两份示例清单与 job 目录由 `tests/fleet-manifest.test.ts` 直接解析校验。**未覆盖**：没有连接真实 daemon、CI/CD 或监控，`bots.fleet.apply` 未在真实宿主执行（需明确授权；当前本机 `bots: 0`，也没有可应用资源）；协调器是单写者，多副本需要共享事务存储与租约。
+
 ### 5.7 与原路线图的衔接
 
 | 交付批次 | 范围与关键依赖 | 放行演练 |
@@ -204,3 +221,10 @@
 | D · 多项目推广 | 用相同清单和 skill 接第二个项目、第二台同环境 daemon，纳入依赖排序、作业对账与值班视图。 | 共享测试槽有互斥，上游未满足时下游等待；管理实例重启期间探测仍可告警，恢复后事件可追溯。 |
 
 本节交付设计、流转图和可复用的指令型 skill。示例名称、路径、provider 和时区用于演示；实际主机清单、依赖版本、CI/CD 接口、可自动发布的项目范围及 SLO 阈值仍需由部署方提供。本次验证覆盖本地 CLI 帮助、文档与示例的一致性，未连接目标环境或执行部署。
+
+### 全量验证记录（2026-12-01）
+
+- 类型检查：`./node_modules/.bin/tsc --noEmit`，0 错误。
+- 全量测试：`./node_modules/.bin/vitest run --no-file-parallelism`，67 个文件 / 711 个用例全过（约 21 秒）。默认并行模式在本机 Paseo 应用与 daemon 同时运行时偶有 1–4 项时序抖动（`tests/storage-safety.test.ts` 的 sandbox broker socket、`tests/scheduler.test.ts`、`tests/proposal-decisions.test.ts`），每项单跑均通过，与实现无关。
+- 真实宿主：`paseo plugin reload paseo-bots` 后插件状态 running、日志 `Plugin ready`，daemon 日志列出 `bots.pending.list`、`bots.fleet.plan`、`bots.fleet.apply`；用真实数据执行一次 `bots.pending.list`，`coverage` 三项全 true、`remoteSkipped: 0`。
+- 仍未做的真实环境项：跨网络远端 host 的尾页 p50/p95、`bots.fleet.apply` 的首次真实执行、侧栏 Inbox 的人工目视确认（本机 GUI 自动化被沙箱拦截）。
