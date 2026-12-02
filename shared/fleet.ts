@@ -258,7 +258,18 @@ export function fingerprint(value: unknown): string {
     }
     return input;
   };
-  return JSON.stringify(stable(value));
+  // A digest, not the shape itself: a schedule's prompt is arbitrary text, and
+  // a receipt holding the whole body would stop fitting its own schema.
+  const text = JSON.stringify(stable(value));
+  let first = 0x811c9dc5;
+  let second = 0x01000193;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193) >>> 0;
+    second = Math.imul((second + code) >>> 0, 0x85ebca6b) >>> 0;
+    second = (second ^ (second >>> 13)) >>> 0;
+  }
+  return `fp:${first.toString(16).padStart(8, "0")}${second.toString(16).padStart(8, "0")}`;
 }
 
 /** Projects in dependency order (dependencies first); throws on a cycle. */

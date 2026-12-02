@@ -197,6 +197,29 @@ describe("fleet bootstrap", () => {
     expect(second.counts).toMatchObject({ create: 0, update: 0, reuse: 2, unreachable: 1 });
   });
 
+  it("keeps the receipts readable when a schedule's prompt is long", async () => {
+    const prompt = "汇总昨日演练结果与未恢复事件。".repeat(120);
+    const { manifest } = parseManifest(MANIFEST.replace("prompt: 汇总昨日事件。", `prompt: ${prompt}`));
+    const target = new FakeTarget();
+    target.add("paseo-dev", "srv-dev");
+    const prod = target.add("paseo-prod", "srv-prod");
+    prod.projects.push({ id: "proj_prod", path: "/srv/ops/checkout", name: "checkout" });
+    prod.projectOf.set("proj_prod", "checkout");
+    const store = new FleetStateStore(join(root, "fleet", "state.json"));
+
+    const plan = await planFleet(manifest!, target, store);
+    const applied = await applyFleet(manifest!, plan, target, store);
+    expect(applied.failed).toEqual([]);
+    expect(applied.applied.some((entry) => entry.kind === "schedule")).toBe(true);
+    // Reading again validates the file: a desired shape held verbatim (the
+    // schedule prompt) used to outgrow FleetBindingSchema's fingerprint bound,
+    // so the next plan could not read back what apply had written.
+    const receipts = await store.read();
+    expect(receipts.bindings.some((entry) => entry.kind === "schedule")).toBe(true);
+    const again = await planFleet(manifest!, target, store);
+    expect(again.counts).toMatchObject({ create: 0, update: 0 });
+  });
+
   it("refuses to write to a daemon whose serverId is not the one the manifest names", async () => {
     const { manifest } = parseManifest(MANIFEST);
     const target = new FakeTarget();
