@@ -7,6 +7,8 @@ const rpc = vi.hoisted(() => ({ status: vi.fn(), start: vi.fn(), finish: vi.fn()
 vi.mock("@getpaseo/plugin/client", () => ({
   useRpc: (contract: { name: string }) => rpc[contract.name.split(".").at(-1) as "status"],
   openExternalUrl: rpc.open,
+  defineTranslations: (definition: { resources: { en: unknown } }) => ({ resources: definition.resources, message: (key: string) => key }),
+  useTranslation: () => ({ locale: "en", t: (key: string) => key }),
 }));
 vi.mock("@getpaseo/plugin/client/ui", () => ({
   SettingsAction: "SettingsAction", SettingsCard: "SettingsCard", SettingsInput: "SettingsInput", SettingsRow: "SettingsRow", SettingsSection: "SettingsSection", copyText: rpc.copy,

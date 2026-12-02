@@ -5,6 +5,7 @@ import { Image, Platform, Pressable, Text, View } from "react-native";
 import { faviconUrl, type AppCard } from "../../shared/apps";
 import type { Bot } from "../../shared/bot";
 import { Avatar } from "../Avatar";
+import { translate, useI18n } from "../i18n";
 import { confirmDialog, nativeTokens, useHover } from "../native";
 import { CardNote, RowText, Switch } from "../panel/controls";
 import { ui } from "../typography";
@@ -12,27 +13,20 @@ import { tooltip } from "../ui/Tooltip";
 
 type Colors = PluginTheme["colors"];
 
-/** Settings content column: 16 padding, 24 on top, at most 720 wide (settings-screen.tsx). */
-export const PAGE_STYLE = { padding: 16, paddingTop: 24, paddingBottom: 32, width: "100%", maxWidth: 720, alignSelf: "center" } as const;
-
-/** The settings page title: 26pt medium, 4 in from the cards, 24 above the first section. Desktop only, like Paseo. */
-export function PageTitle({ colors, title }: { colors: Colors; title: string }) {
-  return (
-    <Text accessibilityRole="header" numberOfLines={2} style={{ marginLeft: 4, marginBottom: 24, fontSize: ui(26), fontWeight: "500", color: colors.foreground }}>
-      {title}
-    </Text>
-  );
-}
+// PAGE_STYLE 和 PageTitle 现在放在共享的设置页里，方便 bot 面板复用。
+export { PAGE_STYLE, PageTitle } from "../ui/settings-page";
 
 /** Paseo's BackHeader on compact: 56 high, ArrowLeft 20 in a 12-padded target, the title in ScreenTitle style. */
 export function BackBar({ colors, title, backLabel = "Back to Skills & Tools", onBack }: { colors: Colors; title: string; backLabel?: string; onBack(): void }) {
   const { hovered, hoverProps } = useHover();
+  const { locale } = useI18n();
+  const label = translate(locale, backLabel);
   return (
     <View style={{ height: 56, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={backLabel}
-        {...tooltip(backLabel, "bottom")}
+        accessibilityLabel={label}
+        {...tooltip(label, "bottom")}
         hitSlop={8}
         onPress={onBack}
         {...hoverProps}
@@ -49,15 +43,16 @@ export function BackBar({ colors, title, backLabel = "Back to Skills & Tools", o
 
 /** Every bot with a switch for this library item. */
 export function BotsCard({ colors, bots, uses, noun, onToggle }: { colors: Colors; bots: Bot[]; uses(bot: Bot): boolean; noun: string; onToggle(bot: Bot, on: boolean): void }) {
+  const { locale } = useI18n();
   return (
-    <SettingsSection title="Bots" info={`Switched-on bots get this ${noun} in every new chat.`}>
+    <SettingsSection title={translate(locale, "Bots")} info={translate(locale, "Switched-on bots get this {{noun}} in every new chat.", { noun: translate(locale, noun) })}>
       <SettingsCard>
-        {bots.length === 0 ? <CardNote colors={colors} text="No bots yet" /> : null}
+        {bots.length === 0 ? <CardNote colors={colors} text={translate(locale, "No bots yet")} /> : null}
         {bots.map((bot) => (
           <View key={bot.id} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, paddingHorizontal: 16, minHeight: 56 }}>
             <Avatar avatar={bot.avatar} size={24} />
-            <RowText colors={colors} label={bot.name || "Untitled bot"} hint={bot.archived ? "Archived" : bot.title || null} />
-            <Switch colors={colors} label={`Use in ${bot.name}`} value={uses(bot)} onValueChange={(next) => onToggle(bot, next)} />
+            <RowText colors={colors} label={bot.name || translate(locale, "Untitled bot")} hint={bot.archived ? translate(locale, "Archived") : bot.title || null} />
+            <Switch colors={colors} label={translate(locale, "Use in {{name}}", { name: bot.name })} value={uses(bot)} onValueChange={(next) => onToggle(bot, next)} />
           </View>
         ))}
       </SettingsCard>
@@ -67,8 +62,9 @@ export function BotsCard({ colors, bots, uses, noun, onToggle }: { colors: Color
 
 /** A "Danger zone" section with one confirmed destructive action (host-page.tsx). */
 export function DangerZone({ label, hint, actionLabel, confirmTitle, confirmMessage, onConfirm }: { label: string; hint: string; actionLabel: string; confirmTitle: string; confirmMessage: string; onConfirm(): void }) {
+  const { locale } = useI18n();
   return (
-    <SettingsSection title="Danger zone">
+    <SettingsSection title={translate(locale, "Danger zone")}>
       <SettingsCard>
         <SettingsAction
           label={label}

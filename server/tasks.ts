@@ -24,6 +24,7 @@ import {
   type TaskStatus,
 } from "../shared/tasks";
 import { pluginDataPath } from "./bot-home";
+import { DocumentStore } from "./document-store";
 import { atomicWrite, readRegularText } from "./files";
 
 // Tasks and their inbox share one single-writer queue: a report settles the
@@ -175,19 +176,21 @@ function deliveryIdFor(input: DeliveryKeyInput): string {
 }
 
 export class Tasks {
-  private queue: Promise<unknown> = Promise.resolve();
   private listeners = new Set<() => void>();
+  /** 两个文件同属一个事务：任何修改都经过同一个写队列。 */
+  private readonly document = new DocumentStore<State>(
+    () => this.readState(),
+    (state) => {
+      this.trim(state);
+      return this.writeState(state);
+    },
+    () => this.notify(),
+  );
 
   constructor(
     private readonly tasksPath = join(pluginDataPath(), "tasks.json"),
     private readonly inboxPath = join(pluginDataPath(), "inbox.json"),
   ) {}
-
-  private enqueue<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(work);
-    this.queue = next.catch(() => {});
-    return next;
-  }
 
   private async readJson(path: string, limit: number): Promise<unknown> {
     const text = await readRegularText(path, limit);
@@ -306,14 +309,7 @@ export class Tasks {
   }
 
   private change<T>(work: (state: State) => T | Promise<T>): Promise<T> {
-    return this.enqueue(async () => {
-      const state = await this.readState();
-      const result = await work(state);
-      this.trim(state);
-      await this.writeState(state);
-      this.notify();
-      return result;
-    });
+    return this.document.change(work);
   }
 
   private notify(): void {
@@ -413,20 +409,49 @@ export class Tasks {
   }
 
   get(taskId: string): Promise<Task | null> {
-    return this.enqueue(async () => {
-      const state = await this.readState();
-      return state.tasks.find((task) => task.taskId === taskId) ?? null;
-    });
+    return this.document.readQueued((state) => state.tasks.find((task) => task.taskId === taskId) ?? null);
   }
 
   list(filter: TaskFilter = {}): Promise<Task[]> {
-    return this.enqueue(async () => {
-      const state = await this.readState();
-      return state.tasks.filter((task) => {
-        if (filter.statuses && !filter.statuses.includes(task.status)) return false;
-        if (filter.botId && task.targetBotId !== filter.botId) return false;
-        return true;
-      });
+    return this.document.readQueued((state) => state.tasks.filter((task) => {
+      if (filter.statuses && !filter.statuses.includes(task.status)) return false;
+      if (filter.botId && task.targetBotId !== filter.botId) return false;
+      return true;
+    }));
+  }
+
+  /** The task a worker chat belongs to, preferring the most recently updated match. */
+  taskForAgent(agentId: string): Promise<Task | null> {
+    return this.document.readQueued((state) => {
+      let found: Task | null = null;
+      for (const task of state.tasks) {
+        if (!task.attempts.some((attempt) => attempt.agentId === agentId)) continue;
+        if (!found || Date.parse(task.updatedAt) > Date.parse(found.updatedAt)) found = task;
+      }
+      return found;
+    });
+  }
+
+  /** The live (dispatched or running) attempt of a worker chat, with its task. */
+  activeAttemptForAgent(agentId: string): Promise<{ task: Task; attempt: Attempt } | null> {
+    return this.document.readQueued((state) => {
+      for (const task of state.tasks) {
+        const attempt = task.attempts.find((candidate) => candidate.agentId === agentId
+          && (candidate.state === "dispatched" || candidate.state === "running"));
+        if (attempt) return { task, attempt };
+      }
+      return null;
+    });
+  }
+
+  /** The task gate shown by an interaction card, if any. */
+  taskForInteraction(interactionId: string): Promise<{ task: Task; gate: Gate } | null> {
+    return this.document.readQueued((state) => {
+      for (const task of state.tasks) {
+        const gate = task.gates.find((candidate) => candidate.interactionId === interactionId);
+        if (gate) return { task, gate };
+      }
+      return null;
     });
   }
 
@@ -776,23 +801,17 @@ export class Tasks {
 
   /** Receipts for one task, oldest first. Missing tasks read as an empty array. */
   listReceipts(taskId: string): Promise<Receipt[]> {
-    return this.enqueue(async () => {
-      const state = await this.readState();
-      return state.receipts.filter((receipt) => receipt.taskId === taskId);
-    });
+    return this.document.readQueued((state) => state.receipts.filter((receipt) => receipt.taskId === taskId));
   }
 
   listInbox(filter: InboxFilter = {}): Promise<InboxDelivery[]> {
-    return this.enqueue(async () => {
-      const state = await this.readState();
-      return state.deliveries
-        .filter((delivery) => {
-          if (filter.unackedOnly && delivery.ackedAt !== null) return false;
-          if (filter.kinds && !filter.kinds.includes(delivery.kind)) return false;
-          return true;
-        })
-        .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
-    });
+    return this.document.readQueued((state) => state.deliveries
+      .filter((delivery) => {
+        if (filter.unackedOnly && delivery.ackedAt !== null) return false;
+        if (filter.kinds && !filter.kinds.includes(delivery.kind)) return false;
+        return true;
+      })
+      .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)));
   }
 
   ack(deliveryIds: string[]): Promise<number> {

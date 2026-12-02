@@ -73,7 +73,7 @@ describe("bot list UI state", () => {
   it("is optional in the settings document and fills its defaults", () => {
     expect(botSettings.schema.parse({}).ui).toBeUndefined();
     expect(botSettings.schema.parse({ ui: {} }).ui).toEqual(DEFAULT_BOT_LIST_UI);
-    expect(DEFAULT_BOT_LIST_UI).toEqual({ collapsed: [], pinnedCollapsed: false, pinnedChats: [], chatOrder: {}, chatSort: "manual", showArchived: false, tab: null, listWidth: 320, panelWidth: 320 });
+    expect(DEFAULT_BOT_LIST_UI).toEqual({ collapsed: [], pinnedCollapsed: false, pinnedChats: [], chatOrder: {}, chatSort: "manual", showArchived: false, tab: null, listWidth: 320 });
   });
 
   it("rejects an unknown sort", () => {
@@ -105,15 +105,29 @@ describe("dark avatar backgrounds", () => {
   });
 });
 
-import { CENTER_MIN_WIDTH, fitColumns, isTouchLayout } from "../shared/layout";
+import { fitColumns, fitListWidth, isTouchLayout } from "../shared/layout";
+
+describe("fitListWidth", () => {
+  it("keeps the chat at least 400 wide, shrinking only the list", () => {
+    expect(fitListWidth(1600, 320)).toBe(320);
+    expect(fitListWidth(800, 320)).toBe(320);
+    expect(fitListWidth(600, 320)).toBe(200);
+    expect(fitListWidth(900, 700)).toBe(500);
+  });
+});
 
 describe("fitColumns", () => {
-  it("keeps the chat at least 400 wide, shrinking the panel before the list", () => {
-    expect(fitColumns(1600, 320, 320)).toEqual({ list: 320, panel: 320 });
-    const tight = fitColumns(1000, 320, 320);
-    expect(tight).toEqual({ list: 320, panel: 280 });
-    expect(1000 - tight.list - tight.panel!).toBeGreaterThanOrEqual(CENTER_MIN_WIDTH);
-    expect(fitColumns(800, 320, 320)).toEqual({ list: 200, panel: 240 });
+  it("keeps the full panel when there is room", () => {
+    expect(fitColumns(1600, 320, 672)).toEqual({ list: 320, panel: 672 });
+  });
+
+  it("shrinks the panel first, then falls back to the full screen", () => {
+    expect(fitColumns(1280, 320, 672)).toEqual({ list: 320, panel: 560 });
+    expect(fitColumns(1120, 320, 672)).toEqual({ list: 200, panel: 520 });
+    expect(fitColumns(1000, 320, 672)).toEqual({ list: 320, panel: null });
+  });
+
+  it("without a panel only fits the list", () => {
     expect(fitColumns(900, 700, null)).toEqual({ list: 500, panel: null });
   });
 });

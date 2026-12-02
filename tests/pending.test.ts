@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { InteractionSchema } from "../shared/interaction";
 import { pendingItems, type PendingPermissionInput } from "../shared/pending";
 import { ProposalSchema, type Proposal } from "../shared/proposals";
+import type { Gate, Task } from "../shared/tasks";
 
 const permission = (patch: Partial<PendingPermissionInput> = {}): PendingPermissionInput => ({
   botId: "bot-1",
@@ -39,6 +40,156 @@ function interaction(patch: Record<string, unknown> = {}) {
     ...patch,
   });
 }
+
+function task(patch: Partial<Task> & Pick<Task, "taskId"> = { taskId: "t-aaaaaaaaaaaa" }): Task {
+  return {
+    objective: "Fix the build",
+    context: "",
+    targetBotId: "bot-1",
+    requester: { kind: "user" },
+    requestKey: null,
+    dependsOn: [],
+    maxAttempts: 3,
+    status: "failed",
+    blockedReason: null,
+    result: null,
+    acceptance: null,
+    activeDispatchId: null,
+    attempts: [],
+    gates: [],
+    createdAt: "2026-09-27T00:00:00.000Z",
+    updatedAt: "2026-09-27T01:00:00.000Z",
+    ...patch,
+  };
+}
+
+function attempt(dispatchId: string, agentId: string, index = 1) {
+  return {
+    dispatchId,
+    taskId: "t-aaaaaaaaaaaa",
+    index,
+    agentId,
+    placement: { kind: "bot-home" as const },
+    state: "failed" as const,
+    retryOf: null,
+    startedAt: "2026-09-27T00:10:00.000Z",
+    settledAt: "2026-09-27T00:20:00.000Z",
+    heartbeatAt: null,
+  };
+}
+
+function gate(patch: Partial<Gate> = {}): Gate {
+  return {
+    gateId: "g-aaaaaaaaaaaa",
+    taskId: "t-aaaaaaaaaaaa",
+    question: "Ship it?",
+    options: [],
+    status: "pending",
+    interactionId: "i-1",
+    chatId: "chat-gate",
+    resolution: null,
+    createdAt: "2026-09-27T02:00:00.000Z",
+    ...patch,
+  };
+}
+
+const emptySources = { permissions: [], proposals: [], interactions: [] } as const;
+
+describe("task and gate items", () => {
+  it("turns attention tasks and pending gates into one row per fact", () => {
+    const items = pendingItems({
+      ...emptySources,
+      tasks: [
+        task({ taskId: "t-failed000001", requester: { kind: "bot", botId: "bot-1", agentId: "chat-requester" } }),
+        task({
+          taskId: "t-gated0000001",
+          status: "waiting-gate",
+          gates: [gate({ taskId: "t-gated0000001" })],
+        }),
+      ],
+    });
+    expect(items.map((item) => `${item.kind}:${item.requestId}`)).toEqual(["gate:g-aaaaaaaaaaaa", "task:t-failed000001"]);
+    expect(items.find((item) => item.kind === "task" && item.requestId === "t-failed000001")).toMatchObject({
+      botId: "bot-1",
+      agentId: "chat-requester",
+      title: "Fix the build",
+      status: "failed",
+    });
+    expect(items.find((item) => item.kind === "gate")).toMatchObject({
+      botId: "bot-1",
+      agentId: "chat-gate",
+      title: "Ship it?",
+      detail: "Fix the build",
+    });
+  });
+
+  it("opens the requester bot chat before the worker attempt", () => {
+    const [item] = pendingItems({
+      ...emptySources,
+      tasks: [
+        task({
+          taskId: "t-blocked00001",
+          status: "blocked",
+          requester: { kind: "bot", botId: "bot-2", agentId: "chat-requester" },
+          attempts: [attempt("d-aaaaaaaaaaaa", "chat-worker")],
+        }),
+      ],
+    });
+    expect(item).toMatchObject({ kind: "task", botId: "bot-2", agentId: "chat-requester" });
+  });
+
+  it("falls back to the last worker attempt when the requester is not a bot", () => {
+    const [item] = pendingItems({
+      ...emptySources,
+      tasks: [task({ taskId: "t-failed000001", attempts: [attempt("d-aaaaaaaaaaaa", "chat-worker")] })],
+    });
+    expect(item).toMatchObject({ kind: "task", botId: "bot-1", agentId: "chat-worker" });
+  });
+
+  it("drops tasks and gates whose chat belongs to a deleted bot", () => {
+    const knownBots = new Set(["bot-1"]);
+    const items = pendingItems(
+      {
+        ...emptySources,
+        tasks: [
+          task({
+            taskId: "t-gone00000001",
+            targetBotId: "bot-gone",
+            requester: { kind: "user" },
+            attempts: [attempt("d-aaaaaaaaaaaa", "chat-gone")],
+          }),
+          task({
+            taskId: "t-kept00000001",
+            requester: { kind: "bot", botId: "bot-1", agentId: "chat-requester" },
+          }),
+          task({
+            taskId: "t-gated0000001",
+            status: "waiting-gate",
+            targetBotId: "bot-gone",
+            gates: [gate({ taskId: "t-gated0000001" })],
+          }),
+        ],
+      },
+      { knownBots },
+    );
+    expect(items.map((item) => `${item.kind}:${item.requestId}`)).toEqual(["task:t-kept00000001"]);
+  });
+
+  it("filters every source, including tasks and gates, by bot id", () => {
+    const items = pendingItems(
+      {
+        ...emptySources,
+        proposals: [proposal({ botId: "bot-1" }), proposal({ id: "p-bbbbbbbbbb", botId: "bot-2" })],
+        tasks: [
+          task({ taskId: "t-one000000001", requester: { kind: "bot", botId: "bot-1", agentId: "chat-1" } }),
+          task({ taskId: "t-two000000001", requester: { kind: "bot", botId: "bot-2", agentId: "chat-2" } }),
+        ],
+      },
+      { botId: "bot-2" },
+    );
+    expect(items.map((item) => `${item.kind}:${item.requestId}`)).toEqual(["task:t-two000000001", "proposal:p-bbbbbbbbbb"]);
+  });
+});
 
 describe("pending items", () => {
   it("returns nothing for empty sources", () => {

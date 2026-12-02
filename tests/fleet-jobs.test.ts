@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertForJobFinding, alertForProbe, detectJobFindings, durationMs, parseJobCatalog, type JobDefinition } from "../shared/jobs";
+import { alertForJobFinding, alertForProbe, detectJobFindings, durationMs, parseJobCatalog, type JobDefinition } from "./support/jobs";
 import { downSample, okSample } from "../server/fleet/simulated";
 
 const NOW = "2026-01-01T12:00:00.000Z";

@@ -1,61 +1,55 @@
-import type { PaseoApi } from "./paseo";
 import type { PluginSettings } from "@getpaseo/plugin/server";
-import { BOT_LABEL, EMPTY_LIBRARY, type Bot, type BotSettingsValues, type botSettings, type Library } from "../shared/bot";
-import { ROUTINE_LABEL } from "../shared/chat";
+import { EMPTY_LIBRARY, type Bot, type BotSettingsValues, type botSettings, type Library } from "../shared/bot";
+import { BotChatIndex, type BotChatInfo } from "./host/bot-chat-index";
+import type { PaseoApi } from "./paseo";
+import { PaseoConnection, type PaseoListener } from "./host/paseo-connection";
+import { RoutineRegistry } from "./host/routine-registry";
 import type { RoutineService } from "./routine-service";
 
-// What every server feature needs: the saved settings (read-only on the
-// server), and the plugin's Paseo API. The SDK only hands the API out inside
-// RPC handlers and lifecycle hooks. A server-owned SDK connection supplies the
-// initial API when no app is open; the plugin session takes over on first use.
-
-type Listener = (paseo: PaseoApi) => void;
+// 每个 server 功能都需要两样东西：已保存的 settings（server 端只读）与插件的 Paseo API。
+// 这里只做 settings 读取与三个内部 module 的组合；连接、chat 归属索引与 routine 注册
+// 各自维护自己的状态，BotsHost 仍是它们对外的统一门面。
 
 export class BotsHost {
-  private api: PaseoApi | null = null;
-  private readonly listeners = new Set<Listener>();
-  private borrowed = false;
-  bootstrapError: string | null = null;
-  private routineService: RoutineService | null = null;
+  readonly settings: PluginSettings<typeof botSettings.schema>;
+  private readonly connection = new PaseoConnection();
+  private readonly chats: BotChatIndex;
+  private readonly routines = new RoutineRegistry();
 
-  constructor(readonly settings: PluginSettings<typeof botSettings.schema>) {}
+  constructor(settings: PluginSettings<typeof botSettings.schema>) {
+    this.settings = settings;
+    this.chats = new BotChatIndex(() => this.connection.paseo);
+  }
 
   attachRoutines(service: RoutineService): () => void {
-    this.routineService = service;
-    return () => { if (this.routineService === service) this.routineService = null; };
+    return this.routines.attach(service);
   }
 
   requireRoutines(): RoutineService {
-    if (!this.routineService) throw new Error("The routine scheduler is not available. Reopen the Bots plugin and try again.");
-    return this.routineService;
+    return this.routines.require();
   }
 
   attach(paseo: PaseoApi, fallback = false): void {
-    if (fallback && this.borrowed) return;
-    this.borrowed ||= !fallback;
-    this.bootstrapError = null;
-    if (this.api === paseo) return;
-    this.api = paseo;
-    for (const listener of this.listeners) listener(paseo);
+    this.connection.attach(paseo, fallback);
   }
 
-  onAttach(listener: Listener): () => void {
-    this.listeners.add(listener);
-    if (this.api) listener(this.api);
-    return () => { this.listeners.delete(listener); };
+  onAttach(listener: PaseoListener): () => void {
+    return this.connection.onAttach(listener);
   }
 
-  get hasPluginApi(): boolean { return this.borrowed; }
+  get hasPluginApi(): boolean { return this.connection.hasPluginApi; }
 
   get paseo(): PaseoApi | null {
-    return this.api;
+    return this.connection.paseo;
   }
 
   /** The Paseo API, or an error a tool can show the agent. */
   requirePaseo(): PaseoApi {
-    if (!this.api) throw new Error(this.bootstrapError ?? "Paseo is still connecting. Try again shortly.");
-    return this.api;
+    return this.connection.requirePaseo();
   }
+
+  get bootstrapError(): string | null { return this.connection.bootstrapError; }
+  set bootstrapError(value: string | null) { this.connection.bootstrapError = value; }
 
   async values(): Promise<BotSettingsValues | null> {
     const state = await this.settings.read();
@@ -74,23 +68,13 @@ export class BotsHost {
     return (await this.bots()).find((bot) => bot.id === botId) ?? null;
   }
 
-  private readonly chatBots = new Map<string, string | null>();
-
   /** A bot chat's bot, its current title (Paseo names chats after their first message), routine and labels; null for other agents. */
-  async chatOf(agentId: string): Promise<{ botId: string; title: string | null; routineId: string | null; labels: Record<string, string> } | null> {
-    if (this.chatBots.get(agentId) === null) return null;
-    const snapshot = await this.paseo?.agents.ref(agentId).refresh().catch(() => null);
-    if (!snapshot) return null;
-    const botId = snapshot.agent.labels?.[BOT_LABEL] ?? null;
-    if (this.chatBots.size > 500) this.chatBots.clear();
-    this.chatBots.set(agentId, botId);
-    const labels = snapshot.agent.labels ?? {};
-    return botId ? { botId, title: snapshot.agent.title ?? null, routineId: labels[ROUTINE_LABEL] ?? null, labels } : null;
+  async chatOf(agentId: string): Promise<BotChatInfo | null> {
+    return this.chats.chatOf(agentId);
   }
 
   /** The bot a chat belongs to, from the label it was created with; null for other agents. */
   async botIdOf(agentId: string): Promise<string | null> {
-    const known = this.chatBots.get(agentId);
-    return known !== undefined ? known : ((await this.chatOf(agentId))?.botId ?? null);
+    return this.chats.botIdOf(agentId);
   }
 }

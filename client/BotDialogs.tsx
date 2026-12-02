@@ -13,6 +13,7 @@ import { errorText, MONO_FONT, MONO_PROPS, nativeTokens, useHover } from "./nati
 import { Button, FormTextArea, SectionLink, SheetActions } from "./panel/controls";
 import type { MenuEntry } from "./ui/Menu";
 import { code, codeLine, ui } from "./typography";
+import { useT, useI18n, translate } from "./i18n";
 
 type Colors = PluginTheme["colors"];
 
@@ -47,22 +48,24 @@ export function NewBotDialog({
   const [draftDefaults, setDraftDefaults] = useState(defaults);
   const defaultsRef = useRef(defaults);
   const toast = useToast();
+  const tr = useT();
+  const { locale } = useI18n();
   return (
-    <Modal title="New bot" open onOpenChange={(open) => !open && onClose()}>
+    <Modal title={tr("New bot")} open onOpenChange={(open) => !open && onClose()}>
       <Modal.Content>
-        <SettingsSection title="Start from">
+        <SettingsSection title={tr("Start from")}>
           <SettingsCard>
-            <StartRow colors={colors} label="Blank bot" hint="Set everything up yourself in the settings panel." onPress={() => onCreate(undefined, defaultsRef.current)} />
+            <StartRow colors={colors} label={tr("Blank bot")} hint={tr("Set everything up yourself in the settings panel.")} onPress={() => onCreate(undefined, defaultsRef.current)} />
             {BOT_TEMPLATES.map((template) => (
-              <StartRow key={template.id} colors={colors} label={template.title} hint={template.description} avatar={{ seed: template.avatarSeed }} onPress={() => onCreate({ template }, defaultsRef.current)} />
+              <StartRow key={template.id} colors={colors} label={translate(locale, template.title)} hint={translate(locale, template.description)} avatar={{ seed: template.avatarSeed }} onPress={() => onCreate({ template }, defaultsRef.current)} />
             ))}
           </SettingsCard>
         </SettingsSection>
         {presets.length ? (
-          <SettingsSection title="Your presets" info="Bots you saved as presets from their menu. Deleting a preset leaves bots made from it unchanged." trailing={<SectionLink colors={colors} label={managingPresets ? "Done" : "Manage"} icon={managingPresets ? "Check" : "Pencil"} onPress={() => setManagingPresets(!managingPresets)} />}>
+          <SettingsSection title={tr("Your presets")} info={tr("Bots you saved as presets from their menu. Deleting a preset leaves bots made from it unchanged.")} trailing={<SectionLink colors={colors} label={managingPresets ? tr("Done") : tr("Manage")} icon={managingPresets ? "Check" : "Pencil"} onPress={() => setManagingPresets(!managingPresets)} />}>
             <SettingsCard>
               {presets.map((preset) => (
-                managingPresets ? <SettingsAction key={preset.id} label={preset.name} hint={preset.title || preset.description} actionLabel={pendingPreset === preset.id ? "Deleting…" : "Delete"} disabled={pendingPreset !== null} onPress={() => {
+                managingPresets ? <SettingsAction key={preset.id} label={preset.name} hint={preset.title || preset.description} actionLabel={pendingPreset === preset.id ? tr("Deleting…") : tr("Delete")} disabled={pendingPreset !== null} onPress={() => {
                   if (pendingPreset) return;
                   setPendingPreset(preset.id);
                   void onDeletePreset(preset).catch((error: unknown) => toast.error(errorText(error))).finally(() => setPendingPreset(null));
@@ -71,16 +74,16 @@ export function NewBotDialog({
             </SettingsCard>
           </SettingsSection>
         ) : null}
-        {editingDefaults ? <NewBotDefaults localHost={localHost} defaults={draftDefaults} trailing={<SectionLink colors={colors} label="Done" icon="Check" onPress={() => setEditingDefaults(false)} />} onChange={(patch) => {
+        {editingDefaults ? <NewBotDefaults localHost={localHost} defaults={draftDefaults} trailing={<SectionLink colors={colors} label={tr("Done")} icon="Check" onPress={() => setEditingDefaults(false)} />} onChange={(patch) => {
           defaultsRef.current = { ...defaultsRef.current, ...patch };
           setDraftDefaults(defaultsRef.current);
           onDefaultsChange(patch);
-        }} /> : <SettingsCard><SettingsAction label="Defaults for new bots" hint="Provider, model and permissions for new bots" actionLabel="Configure" onPress={() => setEditingDefaults(true)} /></SettingsCard>}
-        <SettingsSection title="Import" info="Paste a bot or team file from paseo-bots. Routines arrive paused, skills need a review and secrets must be filled in again.">
+        }} /> : <SettingsCard><SettingsAction label={tr("Defaults for new bots")} hint={tr("Provider, model and permissions for new bots")} actionLabel={tr("Configure")} onPress={() => setEditingDefaults(true)} /></SettingsCard>}
+        <SettingsSection title={tr("Import")} info={tr("Paste a bot or team file from paseo-bots. Routines arrive paused, skills need a review and secrets must be filled in again.")}>
           <FormTextArea
             colors={colors}
             monospace
-            accessibilityLabel="Bot or team file"
+            accessibilityLabel={tr("Bot or team file")}
             value={json}
             onChangeText={setJson}
             autoCapitalize="none"
@@ -92,7 +95,7 @@ export function NewBotDialog({
             <Button
               colors={colors}
               variant="default"
-              label={importing ? "Importing..." : "Import"}
+              label={importing ? tr("Importing...") : tr("Import")}
               loading={importing}
               disabled={!json.trim()}
               onPress={() => {
@@ -112,10 +115,11 @@ export function NewBotDialog({
 /** A whole-row pressable settings row (settings card geometry: 16 padding, 14/12 text). */
 function StartRow({ colors, label, hint, avatar, onPress }: { colors: Colors; label: string; hint: string; avatar?: Partial<BotAvatar> & { seed: string }; onPress(): void }) {
   const { hovered, hoverProps } = useHover();
+  const { locale } = useI18n();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Create ${label}`}
+      accessibilityLabel={translate(locale, "Create {{name}}", { name: label })}
       accessibilityHint={hint}
       onPress={onPress}
       {...hoverProps}
@@ -167,6 +171,8 @@ interface RenameDialogProps {
  * in one input, the error inline, Cancel and Rename side by side. It stays open on errors.
  */
 export function RenameDialog({ colors, title, initialValue, placeholder, submitLabel = "Rename", onClose, onSubmit }: RenameDialogProps) {
+  const tr = useT();
+  const { locale } = useI18n();
   const [draft, setDraft] = useState(initialValue);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -176,7 +182,7 @@ export function RenameDialog({ colors, title, initialValue, placeholder, submitL
   const submit = async () => {
     if (pending || draft === initialValue) return;
     if (invalid) {
-      setError("Name is required");
+      setError(tr("Name is required"));
       return;
     }
     try {
@@ -186,7 +192,7 @@ export function RenameDialog({ colors, title, initialValue, placeholder, submitL
       onClose();
     } catch (err) {
       setPending(false);
-      setError(err instanceof Error && err.message ? err.message : "Unable to save");
+      setError(err instanceof Error && err.message ? err.message : tr("Unable to save"));
     }
   };
   const cancel = () => {
@@ -226,8 +232,8 @@ export function RenameDialog({ colors, title, initialValue, placeholder, submitL
           />
           {error ? <Text accessibilityRole="alert" style={{ color: colors.statusDanger, fontSize: ui(14) }}>{error}</Text> : null}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <DialogButton colors={colors} label="Cancel" disabled={pending} onPress={cancel} />
-            <DialogButton colors={colors} label={pending ? "Saving..." : submitLabel} primary disabled={submitDisabled} onPress={() => void submit()} />
+            <DialogButton colors={colors} label={tr("Cancel")} disabled={pending} onPress={cancel} />
+            <DialogButton colors={colors} label={pending ? tr("Saving...") : translate(locale, submitLabel)} primary disabled={submitDisabled} onPress={() => void submit()} />
           </View>
         </View>
       </Modal.Content>
@@ -338,6 +344,8 @@ export function chatMenuEntries(actions: ChatMenuActions): MenuEntry[] {
 // ------------------------------------------------------------------ export
 
 export function ExportDialog({ colors, bot, onClose }: { colors: Colors; bot: Bot; onClose(): void }) {
+  const tr = useT();
+  const { locale } = useI18n();
   const exportBot = useRpc(exportBotRpc);
   const toast = useToast();
   const [includeMemory, setIncludeMemory] = useState(false);
@@ -354,21 +362,21 @@ export function ExportDialog({ colors, bot, onClose }: { colors: Colors; bot: Bo
     // The bot is a snapshot for this dialog; rebuild only when the memory choice changes.
   }, [includeMemory]);
   return (
-    <Modal title={`Export ${bot.name}`} open onOpenChange={(open) => !open && onClose()}>
+    <Modal title={translate(locale, "Export {{name}}", { name: bot.name })} open onOpenChange={(open) => !open && onClose()}>
       <Modal.Content>
         <SettingsCard>
           <SettingsSwitch
-            label="Include memory"
-            hint="MEMORY.md and topic files. Leave off when sharing with someone else."
+            label={tr("Include memory")}
+            hint={tr("MEMORY.md and topic files. Leave off when sharing with someone else.")}
             value={includeMemory}
             onValueChange={setIncludeMemory}
           />
           <SettingsAction
-            label="Copy the bot file"
-            hint={json ? `${(json.length / 1000).toFixed(1)} KB · host, folder, tool grants, secrets and chats aren't included.` : "Building..."}
-            actionLabel="Copy"
+            label={tr("Copy the bot file")}
+            hint={json ? translate(locale, "{{size}} KB · host, folder, tool grants, secrets and chats aren't included.", { size: (json.length / 1000).toFixed(1) }) : tr("Building...")}
+            actionLabel={tr("Copy")}
             disabled={!json}
-            onPress={() => void copyText(json!).then(() => toast.show("Bot file copied", { variant: "success" }))}
+            onPress={() => void copyText(json!).then(() => toast.show(tr("Bot file copied"), { variant: "success" }))}
           />
         </SettingsCard>
         <Text {...MONO_PROPS} selectable numberOfLines={16} style={{ fontFamily: MONO_FONT, fontSize: code(), lineHeight: codeLine(), color: colors.foregroundMuted }}>

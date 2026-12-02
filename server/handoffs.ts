@@ -1,7 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { lastTurn } from "../shared/activity";
 import { BOT_LABEL } from "../shared/bot";
-import { ASKED_BY_LABEL, HANDOFF_CARD, HandoffCardSchema, handoffStatusRpc, type HandoffCard, type HandoffStatus } from "../shared/handoff";
+import { HANDOFF_CARD, HandoffCardSchema, handoffStatusRpc, type HandoffCard, type HandoffStatus } from "../shared/handoff";
+import { chatHasAccess, inspectBotChat, readChatReply } from "./chat-inspection";
 import type { BotsHost } from "./host";
 import type { PaseoApi } from "./paseo";
 import { HandoffNotifications } from "./handoff-notifications";
@@ -17,17 +17,18 @@ export async function publishHandoff(paseo: PaseoApi, card: HandoffCard): Promis
 /** Match check_chat's bot ownership so later requests cannot invalidate earlier handoff cards. */
 export async function handoffStatus(host: BotsHost, requesterAgentId: string, targetAgentId: string): Promise<HandoffStatus | null> {
   const paseo = host.requirePaseo();
-  const [requester, target] = await Promise.all([paseo.agents.ref(requesterAgentId).refresh(), paseo.agents.ref(targetAgentId).refresh()]);
+  const [requester, target] = await Promise.all([
+    inspectBotChat(paseo, requesterAgentId, { throwOnError: true }),
+    inspectBotChat(paseo, targetAgentId, { throwOnError: true }),
+  ]);
   if (!requester || !target) return null;
-  const requesterBotId = requester.agent.labels?.[BOT_LABEL];
-  if (!requesterBotId || !target.agent.labels?.[BOT_LABEL] || target.agent.labels[ASKED_BY_LABEL] !== requesterBotId) throw new Error("This bot conversation belongs to another request.");
-  const page = await paseo.agents.ref(targetAgentId).timeline.refetch({ direction: "tail", projection: "projected", limit: 80 });
-  const reply = lastTurn(page.entries.map((entry) => entry.item as { type: string; text?: unknown; name?: unknown })).reply;
-  const agent = target.agent;
+  const requesterBotId = requester.labels[BOT_LABEL];
+  if (!requesterBotId || !chatHasAccess(target, { kind: "asked-by", requesterBotId })) throw new Error("This bot conversation belongs to another request.");
+  const { text: reply } = await readChatReply(paseo, targetAgentId, { limit: 80 });
   return {
-    state: agent.archivedAt ? "archived" : agent.pendingPermissions?.length ? "permission" : agent.status === "running" || agent.status === "initializing" ? "running" : agent.status === "error" ? "error" : "finished",
+    state: target.archived ? "archived" : target.state === "idle" ? "finished" : target.state,
     reply: reply.length > 6000 ? `${reply.slice(0, 5998)}…` : reply,
-    error: agent.lastError?.slice(0, 1000) || null,
+    error: target.error?.slice(0, 1000) || null,
   };
 }
 

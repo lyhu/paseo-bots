@@ -216,6 +216,8 @@ describe("fleet bootstrap", () => {
     // so the next plan could not read back what apply had written.
     const receipts = await store.read();
     expect(receipts.bindings.some((entry) => entry.kind === "schedule")).toBe(true);
+    // 回执只保存身份；期望值不再进入文件，长 prompt 不会让下一次读取失败。
+    expect(receipts.bindings.every((entry) => !("fingerprint" in entry))).toBe(true);
     const again = await planFleet(manifest!, target, store);
     expect(again.counts).toMatchObject({ create: 0, update: 0 });
   });

@@ -12,7 +12,9 @@ import { IdentitySection } from "./IdentitySection";
 import { MemorySection, PlaybooksSection, SkillsSection, SoulSection } from "./KnowledgeSections";
 import { HistorySection, OverviewSection, UsageSection } from "./OverviewSections";
 import { RoutinesSection } from "./RoutinesSection";
+import { PAGE_STYLE, PageTitle } from "../ui/settings-page";
 import { tooltip } from "../ui/Tooltip";
+import { translate, useI18n, useT } from "../i18n";
 
 type Colors = PluginTheme["colors"];
 
@@ -99,29 +101,75 @@ interface BotPanelProps extends PanelProps {
   onClose(): void;
   /** The surface's compact layout; falls back to the window width. */
   compact?: boolean;
+  /** 表面宽度；足够宽（>= 520）时显示桌面版双栏设置页。 */
+  availableWidth?: number;
   /** The home indicator on phones. */
   bottomInset: number;
   hostHeader?: boolean;
 }
 
 /**
- * Bot settings as Paseo's list+detail (docs/design.md §9) in its compact form: a
- * section list, and a pushed detail page whose header carries a back arrow.
+ * Bot 设置。宽屏使用桌面版页面：150 宽的 settings sidebar，section 内容放在 520 宽的列里。
+ * 窄屏沿用 Paseo 的 compact 列表 + 详情（docs/design.md §9）：一个 section 列表，以及一个
+ * header 带返回箭头的详情页。
  */
 export function BotPanel(props: BotPanelProps) {
+  const tr = useT();
+  const { locale } = useI18n();
   const { colors, bot, localHost, section, onSection, onClose, bottomInset } = props;
   const compact = useCompact(props.compact);
   const [query, setQuery] = useState("");
   const host = useBotHost(bot.hostId, localHost);
-  const problems = botProblems(bot, host.isLocal);
-  const open = section ? SECTIONS.find((entry) => entry.id === section && !entry.modal) : undefined;
+  const problems = botProblems(bot, host.isLocal).map((problem) => translate(locale, problem));
   const [sheet, setSheet] = useState<SectionEntry | null>(null);
+  const wide = !compact && (props.availableWidth ?? 1024) >= 520;
+  const open = section ? SECTIONS.find((entry) => entry.id === section && !entry.modal) : undefined;
   const choose = (entry: SectionEntry) => (entry.modal ? setSheet(entry) : onSection(entry.id));
+  const sheetModal = sheet ? (
+    <Modal title={translate(locale, sheet.label)} open onOpenChange={(next) => !next && setSheet(null)}>
+      <Modal.Content>{renderSection(sheet.id, props)}</Modal.Content>
+    </Modal>
+  ) : null;
+
+  if (wide) {
+    // 弹窗类 section（history/usage）没有自己的页面；保留最后一个真实页面（Overview）。
+    const shown = open ?? SECTIONS.find((entry) => entry.id === "overview")!;
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
+        {props.hostHeader ? null : (
+          <PanelHeader colors={colors} compact={compact} title={bot.name || tr("Untitled bot")} onBack={onClose} onClose={onClose} backLabel="Back to chat" />
+        )}
+        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
+          <View style={{ width: 150, backgroundColor: nativeTokens(colors).surfaceSidebar, borderRightWidth: 1, borderRightColor: colors.border }}>
+            <SettingsNav
+              colors={colors}
+              compact={compact}
+              query={query}
+              onQuery={setQuery}
+              problems={problems}
+              selected={shown.id}
+              onChoose={choose}
+              bottomInset={bottomInset}
+              showChevrons={false}
+              contentPaddingBottom={16 + bottomInset}
+            />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <ScrollView key={shown.id} keyboardShouldPersistTaps="handled" contentContainerStyle={[PAGE_STYLE, { maxWidth: 520, paddingBottom: PAGE_STYLE.paddingBottom + bottomInset }]}>
+              <PageTitle colors={colors} title={translate(locale, shown.label)} />
+              {renderSection(shown.id, props)}
+            </ScrollView>
+          </View>
+        </View>
+        {sheetModal}
+      </View>
+    );
+  }
 
   if (open) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
-        {props.hostHeader ? null : <PanelHeader colors={colors} compact={compact} title={open.label} onBack={() => onSection(null)} onClose={onClose} />}
+        {props.hostHeader ? null : <PanelHeader colors={colors} compact={compact} title={translate(locale, open.label)} onBack={() => onSection(null)} onClose={onClose} />}
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingTop: 24, paddingBottom: 32 + bottomInset }}>
           {renderSection(open.id, props)}
         </ScrollView>
@@ -129,49 +177,88 @@ export function BotPanel(props: BotPanelProps) {
     );
   }
 
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
+      {props.hostHeader ? null : <PanelHeader colors={colors} compact={compact} title={bot.name || tr("Untitled bot")} onClose={onClose} />}
+      <SettingsNav
+        colors={colors}
+        compact={compact}
+        query={query}
+        onQuery={setQuery}
+        problems={problems}
+        onChoose={choose}
+        bottomInset={bottomInset}
+        showChevrons
+        contentPaddingBottom={24 + bottomInset}
+      />
+      {sheetModal}
+    </View>
+  );
+}
+
+/** section 导航：搜索框、problems 提示，然后是分组或搜索结果。 */
+function SettingsNav({
+  colors,
+  compact,
+  query,
+  onQuery,
+  problems,
+  selected,
+  onChoose,
+  bottomInset,
+  showChevrons,
+  contentPaddingBottom,
+}: {
+  colors: Colors;
+  compact: boolean;
+  query: string;
+  onQuery(text: string): void;
+  problems: string[];
+  selected?: SectionId;
+  onChoose(entry: SectionEntry): void;
+  bottomInset: number;
+  showChevrons: boolean;
+  contentPaddingBottom?: number;
+}) {
+  const tr = useT();
+  const { locale } = useI18n();
   const needle = query.trim().toLowerCase();
+  // 同时匹配英文 source 与中文译文（label/keywords/rows）。
   const matches = needle
     ? SECTIONS.flatMap((entry) => {
-        const rows = entry.rows.filter((row) => row.toLowerCase().includes(needle));
-        const hit = rows.length > 0 || `${entry.label} ${entry.keywords}`.toLowerCase().includes(needle);
+        const rows = entry.rows.filter((row) => row.toLowerCase().includes(needle) || translate(locale, row).toLowerCase().includes(needle));
+        const haystack = `${entry.label} ${entry.keywords} ${translate(locale, entry.label)} ${translate(locale, entry.keywords)}`;
+        const hit = rows.length > 0 || haystack.toLowerCase().includes(needle);
         return hit ? [{ entry, rows }] : [];
       })
     : [];
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
-      {props.hostHeader ? null : <PanelHeader colors={colors} compact={compact} title={bot.name || "Untitled bot"} onClose={onClose} />}
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 24 + bottomInset }}>
-        <View style={{ paddingHorizontal: 8, paddingTop: 8, gap: 8 }}>
-          <SearchField colors={colors} value={query} onChangeText={setQuery} placeholder="Search settings" />
-          {problems.length > 0 ? <Alert colors={colors} variant="warning" title="Needs attention" description={problems} /> : null}
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: contentPaddingBottom ?? 16 + bottomInset }}>
+      <View style={{ paddingHorizontal: 8, paddingTop: 8, gap: 8 }}>
+        <SearchField colors={colors} value={query} onChangeText={onQuery} placeholder={tr("Search settings")} />
+        {problems.length > 0 ? <Alert colors={colors} variant="warning" title={tr("Needs attention")} description={problems} /> : null}
+      </View>
+      {needle ? (
+        <View style={{ paddingVertical: 8, paddingHorizontal: 8, gap: 2 }}>
+          {matches.map(({ entry, rows }) => (
+            <SectionRow key={entry.id} colors={colors} compact={compact} entry={entry} hint={rows.map((row) => translate(locale, row)).join(", ")} chevron={showChevrons} onPress={() => onChoose(entry)} />
+          ))}
+          {matches.length === 0 ? (
+            <Text style={{ fontSize: ui(14), color: colors.foregroundMuted, textAlign: "center", paddingVertical: 32 }}>{tr('No settings match "{{query}}"', { query: query.trim() })}</Text>
+          ) : null}
         </View>
-        {needle ? (
-          <View style={{ paddingVertical: 8, paddingHorizontal: 8, gap: 2 }}>
-            {matches.map(({ entry, rows }) => (
-              <SectionRow key={entry.id} colors={colors} compact={compact} entry={entry} hint={rows.join(", ")} onPress={() => choose(entry)} />
+      ) : (
+        GROUPS.map((group) => (
+          <View key={group.label} style={{ paddingVertical: 8, paddingHorizontal: 8, gap: 2 }}>
+            <Text style={{ fontSize: ui(14), color: nativeTokens(colors).foregroundExtraMuted, paddingHorizontal: 8, paddingVertical: 4 }}>{translate(locale, group.label)}</Text>
+            {group.sections.map((entry) => (
+              <SectionRow key={entry.id} colors={colors} compact={compact} entry={entry} selected={entry.id === selected} chevron={showChevrons} onPress={() => onChoose(entry)} />
             ))}
-            {matches.length === 0 ? (
-              <Text style={{ fontSize: ui(14), color: colors.foregroundMuted, textAlign: "center", paddingVertical: 32 }}>No settings match "{query.trim()}"</Text>
-            ) : null}
           </View>
-        ) : (
-          GROUPS.map((group) => (
-            <View key={group.label} style={{ paddingVertical: 8, paddingHorizontal: 8, gap: 2 }}>
-              <Text style={{ fontSize: ui(14), color: nativeTokens(colors).foregroundExtraMuted, paddingHorizontal: 8, paddingVertical: 4 }}>{group.label}</Text>
-              {group.sections.map((entry) => (
-                <SectionRow key={entry.id} colors={colors} compact={compact} entry={entry} onPress={() => choose(entry)} />
-              ))}
-            </View>
-          ))
-        )}
-      </ScrollView>
-      {sheet ? (
-        <Modal title={sheet.label} open onOpenChange={(next) => !next && setSheet(null)}>
-          <Modal.Content>{renderSection(sheet.id, props)}</Modal.Content>
-        </Modal>
-      ) : null}
-    </View>
+        ))
+      )}
+    </ScrollView>
   );
 }
 
@@ -205,16 +292,36 @@ function renderSection(id: SectionId, props: PanelProps): ReactNode {
 }
 
 /**
- * Paseo's settings sidebar item (settings-screen.tsx sidebarStyles.item: 28 min height, 4/8
- * padding, radius 8, 16pt icon, muted 14pt label, surfaceSidebarHover on hover) with a
- * drill-in chevron when the detail replaces the list. Touch-sized (36) on compact.
+ * Paseo 的 settings sidebar 条目（settings-screen.tsx 的 sidebarStyles.item：最小高度 28，
+ * 内边距 4/8，圆角 8，16pt 图标，muted 14pt 标签，hover 时用 surfaceSidebarHover）。宽屏用作
+ * 选中态导航（选中项高亮，不显示 chevron）；compact 下列表替换为详情页，此时才显示 drill-in
+ * chevron。compact 下按触控尺寸（36）。
  */
-function SectionRow({ colors, compact, entry, hint, onPress }: { colors: Colors; compact: boolean; entry: SectionEntry; hint?: string; onPress(): void }) {
+function SectionRow({
+  colors,
+  compact,
+  entry,
+  hint,
+  onPress,
+  selected,
+  chevron,
+}: {
+  colors: Colors;
+  compact: boolean;
+  entry: SectionEntry;
+  hint?: string;
+  onPress(): void;
+  selected?: boolean;
+  chevron?: boolean;
+}) {
+  const { locale } = useI18n();
   const { hovered, hoverProps } = useHover();
+  const active = selected || hovered;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={entry.label}
+      accessibilityLabel={translate(locale, entry.label)}
+      accessibilityState={selected ? { selected: true } : undefined}
       onPress={onPress}
       {...hoverProps}
       style={({ pressed }) => ({
@@ -225,13 +332,13 @@ function SectionRow({ colors, compact, entry, hint, onPress }: { colors: Colors;
         paddingVertical: 4,
         paddingHorizontal: 8,
         borderRadius: 8,
-        backgroundColor: hovered || pressed ? colors.surface1 : "transparent",
+        backgroundColor: active || pressed ? colors.surface1 : "transparent",
       })}
     >
-      <Icon name={entry.icon} size={16} color={hovered ? colors.foreground : colors.foregroundMuted} />
+      <Icon name={entry.icon} size={16} color={active ? colors.foreground : colors.foregroundMuted} />
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ fontSize: ui(14), color: hovered ? colors.foreground : colors.foregroundMuted }}>
-          {entry.label}
+        <Text numberOfLines={1} style={{ fontSize: ui(14), color: active ? colors.foreground : colors.foregroundMuted }}>
+          {translate(locale, entry.label)}
         </Text>
         {hint ? (
           <Text numberOfLines={1} style={{ fontSize: ui(12), color: colors.foregroundMuted }}>
@@ -239,7 +346,7 @@ function SectionRow({ colors, compact, entry, hint, onPress }: { colors: Colors;
           </Text>
         ) : null}
       </View>
-      {entry.modal ? null : <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />}
+      {chevron && !entry.modal ? <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} /> : null}
     </Pressable>
   );
 }
@@ -249,7 +356,8 @@ function SectionRow({ colors, compact, entry, hint, onPress }: { colors: Colors;
  * detail page (BackHeader), and the close button. 36 high on desktop, 48 on compact;
  * the title is ScreenTitle (14pt, weight 300 desktop / 400 compact).
  */
-function PanelHeader({ colors, compact, title, onBack, onClose }: { colors: Colors; compact: boolean; title: string; onBack?: () => void; onClose(): void }) {
+function PanelHeader({ colors, compact, title, onBack, onClose, backLabel = "Back to bot settings" }: { colors: Colors; compact: boolean; title: string; onBack?: () => void; onClose(): void; backLabel?: string }) {
+  const { locale } = useI18n();
   return (
     <View
       style={{
@@ -264,11 +372,11 @@ function PanelHeader({ colors, compact, title, onBack, onClose }: { colors: Colo
         backgroundColor: colors.surface0,
       }}
     >
-      {onBack ? <HeaderButton colors={colors} compact={compact} icon="ArrowLeft" label="Back to bot settings" iconSize={20} onPress={onBack} /> : null}
+      {onBack ? <HeaderButton colors={colors} compact={compact} icon="ArrowLeft" label={translate(locale, backLabel)} iconSize={20} onPress={onBack} /> : null}
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: ui(14), fontWeight: compact ? "400" : "300", color: colors.foreground }}>
         {title}
       </Text>
-      <HeaderButton colors={colors} compact={compact} icon="X" label="Close bot settings" iconSize={18} onPress={onClose} />
+      <HeaderButton colors={colors} compact={compact} icon="X" label={translate(locale, "Close bot settings")} iconSize={18} onPress={onClose} />
     </View>
   );
 }

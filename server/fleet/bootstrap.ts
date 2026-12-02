@@ -1,4 +1,4 @@
-import { address, fingerprint, workspacePath, type FleetApplyResult, type FleetBinding, type FleetEnvironment, type FleetInstance, type FleetManifest, type FleetPlanAction, type FleetPlanResult, type FleetProject, type FleetSchedule, type FleetWorkspace } from "../../shared/fleet";
+import { address, workspacePath, type FleetApplyResult, type FleetBinding, type FleetEnvironment, type FleetInstance, type FleetManifest, type FleetPlanAction, type FleetPlanResult, type FleetProject, type FleetSchedule, type FleetWorkspace } from "../../shared/fleet";
 import type { FleetStateStore } from "./state";
 import type { FleetTarget, ProjectInfo, ScheduleInfo, WorkspaceInfo } from "./target";
 
@@ -232,7 +232,7 @@ export async function applyFleet(manifest: FleetManifest, plan: PlanResult, targ
     const instance = env?.instances.find((entry) => entry.serverId === serverId);
     return project && env && instance ? { project, environment: env, instance } : null;
   };
-  const receipt = (action: PlanAction, resourceId: string, path: string | null, desired: Record<string, unknown>): FleetBinding => ({
+  const receipt = (action: PlanAction, resourceId: string, path: string | null): FleetBinding => ({
     manifestRevision: manifest.manifestRevision,
     projectKey: action.projectKey,
     environment: action.environment,
@@ -242,14 +242,13 @@ export async function applyFleet(manifest: FleetManifest, plan: PlanResult, targ
     key: action.key,
     resourceId,
     path,
-    fingerprint: fingerprint(desired),
     verifiedAt: new Date().toISOString(),
   });
 
   for (const action of plan.actions) {
     if (action.op === "reuse") {
       // Refreshing the receipt keeps its verification time honest.
-      if (action.resourceId) await store.put(receipt(action, action.resourceId, action.actual?.path ? String(action.actual.path) : null, action.desired));
+      if (action.resourceId) await store.put(receipt(action, action.resourceId, action.actual?.path ? String(action.actual.path) : null));
       continue;
     }
     const blocker = action.dependsOn.find((dependency) => broken.has(dependency));
@@ -262,13 +261,13 @@ export async function applyFleet(manifest: FleetManifest, plan: PlanResult, targ
       if (action.kind === "project") {
         if (action.op === "update" && action.resourceId) {
           // The project exists; only the receipt was stale.
-          await store.put(receipt(action, action.resourceId, String(action.desired.path), action.desired));
+          await store.put(receipt(action, action.resourceId, String(action.desired.path)));
           applied.push({ address: action.address, kind: action.kind, resourceId: action.resourceId });
           continue;
         }
         const found = await target.createProject(action.endpointRef, String(action.desired.path));
         fresh.set(action.address, found);
-        await store.put(receipt(action, found.id, found.path, action.desired));
+        await store.put(receipt(action, found.id, found.path));
         applied.push({ address: action.address, kind: action.kind, resourceId: found.id });
         continue;
       }
@@ -283,7 +282,7 @@ export async function applyFleet(manifest: FleetManifest, plan: PlanResult, targ
         if (action.op === "update") {
           const id = action.resourceId!;
           await target.renameWorkspace(action.endpointRef, id, String(action.desired.title));
-          await store.put(receipt(action, id, String(action.desired.path), action.desired));
+          await store.put(receipt(action, id, String(action.desired.path)));
           applied.push({ address: action.address, kind: action.kind, resourceId: id });
           continue;
         }
@@ -296,7 +295,7 @@ export async function applyFleet(manifest: FleetManifest, plan: PlanResult, targ
           baseRef: workspace.baseRef,
           worktreeSlug: workspace.worktreeSlug,
         });
-        await store.put(receipt(action, created.id, created.path, action.desired));
+        await store.put(receipt(action, created.id, created.path));
         applied.push({ address: action.address, kind: action.kind, resourceId: created.id });
         continue;
       }
@@ -316,7 +315,7 @@ export async function applyFleet(manifest: FleetManifest, plan: PlanResult, targ
       const saved = action.op === "update" && action.resourceId
         ? await target.updateSchedule(action.endpointRef, action.resourceId, input)
         : await target.createSchedule(action.endpointRef, input);
-      await store.put(receipt(action, saved.id, null, action.desired));
+      await store.put(receipt(action, saved.id, null));
       applied.push({ address: action.address, kind: action.kind, resourceId: saved.id });
     } catch (error) {
       broken.add(action.address);

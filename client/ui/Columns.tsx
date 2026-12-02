@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Animated, Dimensions, Easing, PanResponder, Platform, View } from "react-native";
+import { useT } from "../i18n";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
 type PointerListener = (event: { clientX: number }) => void;
@@ -15,6 +16,7 @@ const win = globalThis as unknown as {
  * pointer events until release, so no other gesture can resize a column.
  */
 export function ResizeHandle({ side, width, onResize, onCommit }: { side: "left" | "right"; width: number; onResize(width: number): void; onCommit(width: number): void }) {
+  const tr = useT();
   const latest = useRef(width);
   latest.current = width;
   const onResizeRef = useRef(onResize);
@@ -46,7 +48,7 @@ export function ResizeHandle({ side, width, onResize, onCommit }: { side: "left"
   return (
     <View
       accessibilityRole="adjustable"
-      accessibilityLabel="Resize"
+      accessibilityLabel={tr("Resize")}
       onPointerDown={begin}
       style={[{ position: "absolute", top: 0, bottom: 0, width: 10, zIndex: 10, [side]: -5 }, { cursor: "col-resize" } as object]}
     />

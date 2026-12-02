@@ -2,42 +2,39 @@ import { join } from "node:path";
 import { z } from "zod";
 import { FleetStateSchema, type FleetBinding, type FleetState } from "../../shared/fleet";
 import { pluginDataPath } from "../bot-home";
-import { atomicWrite, readRegularText } from "../files";
+import { DocumentStore, readJsonDocument, writeJsonDocument } from "../document-store";
 
 // Receipts from bootstrap runs: which real id a logical resource resolved to,
-// what it was asked to be, and when it was last verified. A receipt is ordinary
-// state, so it is written with an atomic replace and never holds a credential.
+// and when it was last verified. A receipt is ordinary state, so it is written
+// with an atomic replace and never holds a credential.
 
 const EMPTY: FleetState = { version: 1, bindings: [] };
+const FILE_LIMIT = 4 * 1024 * 1024;
 
 export class FleetStateStore {
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly document = new DocumentStore<FleetState>(
+    () => this.readState(),
+    (state) => writeJsonDocument(this.path, state),
+  );
 
   constructor(private readonly path = join(pluginDataPath(), "fleet", "state.json")) {}
 
-  async read(): Promise<FleetState> {
-    const text = await readRegularText(this.path, 4 * 1024 * 1024);
-    if (text === null) return { ...EMPTY, bindings: [] };
-    const parsed = FleetStateSchema.safeParse(JSON.parse(text));
-    if (!parsed.success) throw new Error(`The fleet receipt file is not valid: ${parsed.error.issues[0]?.message ?? "unknown"}`);
-    return parsed.data;
+  private readState(): Promise<FleetState> {
+    return readJsonDocument(this.path, FILE_LIMIT, () => ({ ...EMPTY, bindings: [] }), (raw) => {
+      const parsed = FleetStateSchema.safeParse(raw);
+      if (!parsed.success) throw new Error(`The fleet receipt file is not valid: ${parsed.error.issues[0]?.message ?? "unknown"}`);
+      return parsed.data;
+    });
   }
 
-  private change<T>(work: (state: FleetState) => T | Promise<T>): Promise<T> {
-    const run = async () => {
-      const state = await this.read();
-      const result = await work(state);
-      await atomicWrite(this.path, JSON.stringify(state, null, 2));
-      return result;
-    };
-    const next = this.queue.then(run);
-    this.queue = next.catch(() => {});
-    return next;
+  /** 只读：查询回执不会触发写入。 */
+  read(): Promise<FleetState> {
+    return this.document.read();
   }
 
   /** Saves one receipt, replacing any earlier receipt for the same logical resource. */
   put(binding: FleetBinding): Promise<void> {
-    return this.change((state) => {
+    return this.document.change((state) => {
       state.bindings = [
         ...state.bindings.filter((entry) => !sameAddress(entry, binding)),
         binding,
@@ -47,19 +44,20 @@ export class FleetStateStore {
 
   putMany(bindings: FleetBinding[]): Promise<void> {
     if (bindings.length === 0) return Promise.resolve();
-    return this.change((state) => {
+    return this.document.change((state) => {
       const keys = new Set(bindings.map(addressKey));
       state.bindings = [...state.bindings.filter((entry) => !keys.has(addressKey(entry))), ...bindings];
     });
   }
 
-  /** A receipt for one resource, if it was recorded. */
+  /** A receipt for one resource, if it was recorded. Read-only. */
   find(address: { projectKey: string; environment: string; serverId: string; kind: FleetBinding["kind"]; key: string }): Promise<FleetBinding | null> {
-    return this.change((state) => state.bindings.find((entry) => matches(entry, address)) ?? null);
+    return this.document.readQueued((state) => state.bindings.find((entry) => matches(entry, address)) ?? null);
   }
 
+  /** All receipts. Read-only. */
   snapshot(): Promise<FleetBinding[]> {
-    return this.change((state) => [...state.bindings]);
+    return this.document.readQueued((state) => [...state.bindings]);
   }
 }
 

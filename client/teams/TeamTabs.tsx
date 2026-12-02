@@ -5,6 +5,7 @@ import { Pressable, Text, View, type LayoutRectangle } from "react-native";
 import type { BotGroup } from "../../shared/bot";
 import type { TeamTab } from "../../shared/groups";
 import { TeamLogo } from "../Avatar";
+import { translate, useI18n, useT } from "../i18n";
 import { nativeTokens, useHover } from "../native";
 import { ui } from "../typography";
 import { contextMenuProps, measureAnchor, useMenu } from "../ui/Menu";
@@ -25,8 +26,8 @@ interface TeamTabsProps {
   onNewTeam(): void;
 }
 
-function tabLabel(tab: TeamTab): string {
-  return tab.group ? tab.group.name || "Untitled team" : "Other bots";
+function tabLabel(tab: TeamTab, locale: string): string {
+  return tab.group ? tab.group.name || translate(locale, "Untitled team") : translate(locale, "Other bots");
 }
 
 /** The tab's icon: the team's logo, or a bot for the bots without a team. */
@@ -37,18 +38,20 @@ function TabIcon({ colors, tab, highlighted }: { colors: Colors; tab: TeamTab; h
 /** The desktop row: 36 high over a divider, 28pt chips 96 to 160 wide, then an inline + for a new team. */
 export function TeamTabsRow({ colors, tabs, openTab, onTab, onTeamMenu, onNewTeam }: TeamTabsProps) {
   const add = useHover();
+  const tr = useT();
+  const { locale } = useI18n();
   return (
     <View accessibilityRole="tablist" style={{ height: 36, flexDirection: "row", alignItems: "center", borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 4 }}>
         {tabs.map((tab) => (
-          <TabChip key={tab.id} colors={colors} tab={tab} active={tab.id === openTab.id} onPress={() => onTab(tab.id)} onMenu={tab.group ? (anchor) => onTeamMenu(tab.group!, anchor) : undefined} />
+          <TabChip key={tab.id} colors={colors} tab={tab} locale={locale} active={tab.id === openTab.id} onPress={() => onTab(tab.id)} onMenu={tab.group ? (anchor) => onTeamMenu(tab.group!, anchor) : undefined} />
         ))}
       </ScrollView>
       <View style={{ paddingHorizontal: 4 }}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="New team"
-          {...tooltip("New team", "bottom")}
+          accessibilityLabel={tr("New team")}
+          {...tooltip(tr("New team"), "bottom")}
           onPress={onNewTeam}
           {...add.hoverProps}
           style={({ pressed }) => ({ width: 28, height: 28, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: add.hovered || pressed ? nativeTokens(colors).interactionHighlight : "transparent" })}
@@ -61,9 +64,9 @@ export function TeamTabsRow({ colors, tabs, openTab, onTab, onTeamMenu, onNewTea
 }
 
 /** A tab chip: muted until hovered (surface1) or open (surface2), with the team's menu on right-click. */
-function TabChip({ colors, tab, active, onPress, onMenu }: { colors: Colors; tab: TeamTab; active: boolean; onPress(): void; onMenu?: (anchor: LayoutRectangle) => void }) {
+function TabChip({ colors, tab, locale, active, onPress, onMenu }: { colors: Colors; tab: TeamTab; locale: string; active: boolean; onPress(): void; onMenu?: (anchor: LayoutRectangle) => void }) {
   const { hovered, hoverProps } = useHover();
-  const label = tabLabel(tab);
+  const label = tabLabel(tab, locale);
   const highlighted = active || hovered;
   return (
     <Pressable
@@ -92,16 +95,18 @@ function TabChip({ colors, tab, active, onPress, onMenu }: { colors: Colors; tab
 /** The phone switcher: the open tab across the top with a chevron; the tabs open as a sheet. */
 export function TeamTabSwitcher({ colors, tabs, openTab, onTab, onNewTeam }: TeamTabsProps) {
   const menu = useMenu();
+  const tr = useT();
+  const { locale } = useI18n();
   const ref = useRef<View>(null);
   const open = () =>
     void measureAnchor(ref).then((anchor) =>
       menu.open({
         anchor: anchor ?? { x: 0, y: 0, width: 0, height: 0 },
-        title: "Teams",
+        title: tr("Teams"),
         entries: [
-          ...tabs.map((tab) => ({ label: tabLabel(tab), leading: <TabIcon colors={colors} tab={tab} highlighted />, selected: tab.id === openTab.id, onSelect: () => onTab(tab.id) })),
+          ...tabs.map((tab) => ({ label: tabLabel(tab, locale), leading: <TabIcon colors={colors} tab={tab} highlighted />, selected: tab.id === openTab.id, onSelect: () => onTab(tab.id) })),
           { kind: "separator" as const },
-          { label: "New team", icon: "Plus", onSelect: onNewTeam },
+          { label: tr("New team"), icon: "Plus", onSelect: onNewTeam },
         ],
       }),
     );
@@ -110,7 +115,7 @@ export function TeamTabSwitcher({ colors, tabs, openTab, onTab, onNewTeam }: Tea
       <Pressable
         ref={ref}
         accessibilityRole="button"
-        accessibilityLabel={`Teams, ${tabLabel(openTab)} open`}
+        accessibilityLabel={tr("Teams, {{tab}} open", { tab: tabLabel(openTab, locale) })}
         onPress={open}
         style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingVertical: 8, backgroundColor: pressed ? colors.surface1 : "transparent" })}
       >
@@ -119,7 +124,7 @@ export function TeamTabSwitcher({ colors, tabs, openTab, onTab, onNewTeam }: Tea
             <TabIcon colors={colors} tab={openTab} highlighted />
           </View>
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: ui(14), color: colors.foreground }}>
-            {tabLabel(openTab)}
+            {tabLabel(openTab, locale)}
           </Text>
         </View>
         <Icon name="ChevronDown" size={14} color={colors.foregroundMuted} />

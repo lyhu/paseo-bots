@@ -8,6 +8,7 @@ import { BOT_LABEL } from "../../../shared/bot";
 import { useAppsAccounts, useAppsCatalog } from "../../library/apps";
 import { AppLogo } from "../../library/parts";
 import { errorText } from "../../native";
+import { translate, useI18n, useT } from "../../i18n";
 import { StatusBadge } from "../../panel/controls";
 import { ui } from "../../typography";
 import { useBotSettings } from "../../useBotSettings";
@@ -25,6 +26,8 @@ const LINK_TTL_MS = 10 * 60_000;
  * lets the bot use the app.
  */
 export function ConnectCard({ colors, signIn, since, agentId, botId }: { colors: Colors; signIn: AppSignIn; since: number; agentId: string | null; botId: string | null }) {
+  const tr = useT();
+  const { locale } = useI18n();
   const paseo = usePaseo();
   const toast = useToast();
   const { settings, commit } = useBotSettings();
@@ -62,40 +65,40 @@ export function ConnectCard({ colors, signIn, since, agentId, botId }: { colors:
       await paseo.agents.ref(agentId).send(`${app.name} is connected. Please continue.`);
       setPhase("continued");
     } catch (error) {
-      toast.error(`Couldn't send it: ${errorText(error)}`);
+      toast.error(translate(locale, "Couldn't send it: {{error}}", { error: errorText(error) }));
     }
   };
 
   const done = connected || phase === "connected" || phase === "continued";
-  const badge = done ? { label: "Connected", variant: "success" as const } : phase === "waiting" ? { label: "Waiting", variant: "muted" as const } : expired ? { label: "Expired", variant: "muted" as const } : null;
-  const who = bot?.name ?? "The bot";
-  const account = signIn.alias ? ` as "${signIn.alias}"` : "";
+  const badge = done ? { label: tr("Connected"), variant: "success" as const } : phase === "waiting" ? { label: tr("Waiting"), variant: "muted" as const } : expired ? { label: tr("Expired"), variant: "muted" as const } : null;
+  const who = bot?.name ?? tr("The bot");
+  const account = signIn.alias ? translate(locale, ' as "{{alias}}"', { alias: signIn.alias }) : "";
   const note = done
     ? null
     : expired
-      ? `The sign-in link has expired. Ask ${who} for a new one.`
+      ? translate(locale, "The sign-in link has expired. Ask {{who}} for a new one.", { who })
       : phase === "waiting"
-        ? "Finish signing in in your browser. This card updates when it's done."
-        : `${who} asked to connect ${app.name}${account}. You sign in on Composio's page.${bot && !bot.apps.includes(signIn.slug) ? ` Connecting also lets ${bot.name} use it.` : ""}`;
+        ? tr("Finish signing in in your browser. This card updates when it's done.")
+        : `${translate(locale, "{{who}} asked to connect {{app}}{{account}}. You sign in on Composio's page.", { who, app: app.name, account })}${bot && !bot.apps.includes(signIn.slug) ? ` ${translate(locale, "Connecting also lets {{name}} use it.", { name: bot.name })}` : ""}`;
 
   return (
     <View style={{ marginVertical: 12, padding: 12, borderRadius: 8, borderWidth: 1, backgroundColor: colors.surface1, borderColor: colors.border, gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 24 }}>
         <AppLogo colors={colors} app={app} size={16} />
         <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: ui(14), lineHeight: 22 }}>
-          {done ? `${app.name} connected` : `Connect ${app.name}`}
+          {done ? translate(locale, "{{name}} connected", { name: app.name }) : translate(locale, "Connect {{name}}", { name: app.name })}
         </Text>
         {badge ? <StatusBadge colors={colors} label={badge.label} variant={badge.variant} /> : null}
       </View>
       {note ? <Text style={{ color: colors.foregroundMuted, fontSize: ui(14), lineHeight: 20 }}>{note}</Text> : null}
       {!done && !expired ? (
         <View style={{ flexDirection: "row" }}>
-          <CardButton colors={colors} label={phase === "waiting" ? "Open the page again" : "Sign in"} icon="ArrowUpRight" primary={phase === "idle"} onPress={() => void open()} />
+          <CardButton colors={colors} label={phase === "waiting" ? tr("Open the page again") : tr("Sign in")} icon="ArrowUpRight" primary={phase === "idle"} onPress={() => void open()} />
         </View>
       ) : null}
       {phase === "connected" && agentId ? (
         <View style={{ flexDirection: "row" }}>
-          <CardButton colors={colors} label="Continue" icon="Check" primary onPress={() => void carryOn()} />
+          <CardButton colors={colors} label={tr("Continue")} icon="Check" primary onPress={() => void carryOn()} />
         </View>
       ) : null}
     </View>

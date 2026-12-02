@@ -1,6 +1,13 @@
 import { z } from "zod";
 import type { Routine, RoutineSchedule } from "./bot";
 import { calendarMinute, dayOffsets, localTimeZone, shiftDay, validTimeZone, wallInstants, type CalendarDay } from "./routine-time";
+import type { Translate } from "./translate";
+
+/** 默认输出：英文原文不变，仅在传入值时替换 {{name}} 占位符。 */
+const identity: Translate = (source, values) =>
+  values
+    ? source.replace(/\{\{\s*-?\s*([^},\s]+)[^}]*\}\}/g, (match, name: string) => (values[name] === undefined ? match : String(values[name])))
+    : source;
 export { localTimeZone, validTimeZone } from "./routine-time";
 
 /** A run missed by more than this is skipped instead of caught up (OpenMausBot uses 12 hours). */
@@ -134,23 +141,37 @@ export function decide(routine: Routine, lastRunAt: string | null, now: Date): R
   return now.getTime() - missedAt <= CATCH_UP_MS ? { action: "run", due } : { action: "skip-missed", due };
 }
 
-const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** 用 switch 把星期映射成字面量，避免把变量直接交给 localize 导致遗漏。 */
+function weekdayName(day: number, localize: Translate): string {
+  switch (day) {
+    case 0: return localize("Sun");
+    case 1: return localize("Mon");
+    case 2: return localize("Tue");
+    case 3: return localize("Wed");
+    case 4: return localize("Thu");
+    case 5: return localize("Fri");
+    case 6: return localize("Sat");
+    default: return "";
+  }
+}
 
-export function describeSchedule(schedule: RoutineSchedule): string {
+export function describeSchedule(schedule: RoutineSchedule, localize: Translate = identity): string {
   switch (schedule.kind) {
     case "webhook":
-      return "When its webhook is called";
+      return localize("When its webhook is called");
     case "cron":
-      return describeCron(schedule.expression) ?? schedule.expression.trim();
+      return describeCron(schedule.expression, localize) ?? schedule.expression.trim();
     case "once":
-      return `Once at ${new Date(schedule.at).toLocaleString()}`;
+      return localize("Once at {{time}}", { time: new Date(schedule.at).toLocaleString() });
     case "interval":
-      return schedule.minutes % 60 === 0 ? `Every ${schedule.minutes / 60}h` : `Every ${schedule.minutes} min`;
+      return schedule.minutes % 60 === 0
+        ? localize("Every {{count}}h", { count: schedule.minutes / 60 })
+        : localize("Every {{count}} min", { count: schedule.minutes });
     case "daily": {
       const days = [...schedule.weekdays].sort();
       const which =
-        days.length === 7 ? "Every day" : days.join(",") === "1,2,3,4,5" ? "Weekdays" : days.map((day) => WEEKDAY_NAMES[day]).join(", ");
-      return `${which} at ${schedule.time}`;
+        days.length === 7 ? localize("Every day") : days.join(",") === "1,2,3,4,5" ? localize("Weekdays") : days.map((day) => weekdayName(day, localize)).join(", ");
+      return localize("{{days}} at {{time}}", { days: which, time: schedule.time });
     }
   }
 }
@@ -291,7 +312,19 @@ function previousCronTime(cron: ParsedCron, atOrBefore: Date, notBefore: Date, t
   return cronTime(cron, atOrBefore, true, notBefore, timeZone);
 }
 
-const CRON_DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** 星期全称的复数形式；同样用 switch 输出字面量，避免 localize(variable)。 */
+function cronDayPlural(day: number, localize: Translate): string | null {
+  switch (day) {
+    case 0: return localize("Sundays");
+    case 1: return localize("Mondays");
+    case 2: return localize("Tuesdays");
+    case 3: return localize("Wednesdays");
+    case 4: return localize("Thursdays");
+    case 5: return localize("Fridays");
+    case 6: return localize("Saturdays");
+    default: return null;
+  }
+}
 
 function pad2(value: number): string {
   return String(value).padStart(2, "0");
@@ -302,30 +335,32 @@ function pad2(value: number): string {
  * minus the time zone: routines always run in the host's local time. Null for
  * valid expressions it can't phrase (callers show the expression).
  */
-export function describeCron(expression: string): string | null {
+export function describeCron(expression: string, localize: Translate = identity): string | null {
   const trimmed = expression.trim();
   if (validateCron(trimmed) !== null) return null;
   const [minute = "", hour = "", dayOfMonth = "", month = "", dayOfWeek = ""] = trimmed.split(/\s+/);
   const dateWildcard = dayOfMonth === "*" && month === "*";
-  if (minute === "*" && hour === "*" && dateWildcard && dayOfWeek === "*") return "Every minute";
+  if (minute === "*" && hour === "*" && dateWildcard && dayOfWeek === "*") return localize("Every minute");
   const everyMinutes = /^\*\/(\d+)$/.exec(minute);
-  if (everyMinutes && hour === "*" && dateWildcard && dayOfWeek === "*") return `Every ${everyMinutes[1]} minutes`;
+  if (everyMinutes && hour === "*" && dateWildcard && dayOfWeek === "*") return localize("Every {{count}} minutes", { count: everyMinutes[1] });
   if (!/^\d+$/.test(minute) || !dateWildcard) return null;
   const minuteNumber = Number.parseInt(minute, 10);
   if (hour === "*") {
     if (dayOfWeek !== "*") return null;
-    return minuteNumber === 0 ? "Every hour" : `Every hour at :${pad2(minuteNumber)}`;
+    return minuteNumber === 0 ? localize("Every hour") : localize("Every hour at :{{minute}}", { minute: pad2(minuteNumber) });
   }
   const everyHours = /^\*\/(\d+)$/.exec(hour);
-  if (everyHours && dayOfWeek === "*") return minuteNumber === 0 ? `Every ${everyHours[1]} hours` : `Every ${everyHours[1]} hours at :${pad2(minuteNumber)}`;
+  if (everyHours && dayOfWeek === "*") return minuteNumber === 0
+    ? localize("Every {{count}} hours", { count: everyHours[1] })
+    : localize("Every {{count}} hours at :{{minute}}", { count: everyHours[1], minute: pad2(minuteNumber) });
   if (!/^\d+$/.test(hour)) return null;
   const time = `${pad2(Number.parseInt(hour, 10))}:${pad2(minuteNumber)}`;
   let days: string | null = null;
-  if (dayOfWeek === "*") days = "Daily";
-  else if (dayOfWeek === "1-5") days = "Weekdays";
-  else if (dayOfWeek === "0,6" || dayOfWeek === "6,0") days = "Weekends";
-  else if (/^\d$/.test(dayOfWeek)) days = CRON_DAY_NAMES[Number.parseInt(dayOfWeek, 10)] ? `${CRON_DAY_NAMES[Number.parseInt(dayOfWeek, 10)]}s` : null;
-  return days ? `${days} at ${time}` : null;
+  if (dayOfWeek === "*") days = localize("Daily");
+  else if (dayOfWeek === "1-5") days = localize("Weekdays");
+  else if (dayOfWeek === "0,6" || dayOfWeek === "6,0") days = localize("Weekends");
+  else if (/^\d$/.test(dayOfWeek)) days = cronDayPlural(Number.parseInt(dayOfWeek, 10), localize);
+  return days ? localize("{{days}} at {{time}}", { days, time }) : null;
 }
 
 /**

@@ -1,5 +1,12 @@
 import type { Routine } from "../../shared/bot";
 import type { RoutineRecord, RoutineRun } from "../../shared/rpc";
+import type { Translate } from "../../shared/translate";
+
+/** 默认输出：英文原文不变，仅在传入值时替换 {{name}} 占位符。 */
+const identity: Translate = (source, values) =>
+  values
+    ? source.replace(/\{\{\s*-?\s*([^},\s]+)[^}]*\}\}/g, (match, name: string) => (values[name] === undefined ? match : String(values[name])))
+    : source;
 
 export interface StopRunInput { botId: string; routineId: string; runId: string; }
 export interface StopRunResult { run: RoutineRun; sessionReopened: boolean; }
@@ -24,13 +31,13 @@ export function visibleRoutineRuns(routines: readonly Routine[], records: Record
 }
 
 /** Reflect the authoritative outcome: a run can complete while Stop is in flight. */
-export function routineStopNotice(result: StopRunResult): { message: string; variant?: "success" | "error" } {
+export function routineStopNotice(result: StopRunResult, localize: Translate = identity): { message: string; variant?: "success" | "error" } {
   switch (result.run.status) {
-    case "canceled": return { message: result.sessionReopened ? "Run stopped. Its conversation was reopened; its schedule is unchanged." : "Run stopped. Its schedule is unchanged.", variant: "success" };
-    case "succeeded": return { message: "This run already finished successfully. Its schedule is unchanged." };
-    case "failed": return { message: `This run already failed${result.run.error ? `: ${result.run.error}` : "."}`, variant: "error" };
+    case "canceled": return { message: result.sessionReopened ? localize("Run stopped. Its conversation was reopened; its schedule is unchanged.") : localize("Run stopped. Its schedule is unchanged."), variant: "success" };
+    case "succeeded": return { message: localize("This run already finished successfully. Its schedule is unchanged.") };
+    case "failed": return { message: result.run.error ? localize("This run already failed: {{error}}", { error: result.run.error }) : localize("This run already failed."), variant: "error" };
     case "skipped-busy":
-    case "skipped-missed": return { message: "This run was skipped; there is no active turn to stop." };
-    case "running": return { message: "The run is still active. Check its conversation and try stopping it again.", variant: "error" };
+    case "skipped-missed": return { message: localize("This run was skipped; there is no active turn to stop.") };
+    case "running": return { message: localize("The run is still active. Check its conversation and try stopping it again."), variant: "error" };
   }
 }

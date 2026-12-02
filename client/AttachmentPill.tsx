@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Image, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { getFileTypeLabel, type ComposerAttachment } from "../shared/attachments";
 import { MONO_FONT, MONO_PROPS, nativeTokens } from "./native";
+import { translate, useI18n, useT } from "./i18n";
 import { code, codeLine, ui } from "./typography";
 import { tooltip } from "./ui/Tooltip";
 
@@ -25,13 +26,15 @@ interface AttachmentPillProps {
 }
 
 export function AttachmentPill({ colors, attachment, onRemove, disabled, alwaysShowRemove }: AttachmentPillProps) {
+  const tr = useT();
+  const { locale } = useI18n();
   const [open, setOpen] = useState(false);
   const [bodyHovered, setBodyHovered] = useState(false);
   const [closeHovered, setCloseHovered] = useState(false);
   const showRemove = (alwaysShowRemove ?? Platform.OS !== "web") || bodyHovered || closeHovered;
   const canOpen = attachment.kind !== "file";
-  const openLabel = attachment.kind === "image" ? "Open image attachment" : `Open ${attachment.name}`;
-  const removeLabel = attachment.kind === "image" ? "Remove image attachment" : "Remove file attachment";
+  const openLabel = attachment.kind === "image" ? tr("Open image attachment") : translate(locale, "Open {{name}}", { name: attachment.name });
+  const removeLabel = attachment.kind === "image" ? tr("Remove image attachment") : tr("Remove file attachment");
 
   return (
     <View style={{ position: "relative" }}>
@@ -54,7 +57,7 @@ export function AttachmentPill({ colors, attachment, onRemove, disabled, alwaysS
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={removeLabel}
-          {...tooltip("Remove")}
+          {...tooltip(tr("Remove"))}
           onPress={onRemove}
           disabled={disabled || !showRemove}
           onHoverIn={() => setCloseHovered(true)}
@@ -86,8 +89,9 @@ export function AttachmentPill({ colors, attachment, onRemove, disabled, alwaysS
 
 /** A file still being read or uploaded: Paseo's pending pill with a spinner in the icon slot and no remove button. */
 export function PendingAttachmentPill({ colors, name }: { colors: Colors; name: string }) {
+  const { locale } = useI18n();
   return (
-    <View accessibilityLabel={`Attaching ${name}`} style={frameStyle(colors)}>
+    <View accessibilityLabel={translate(locale, "Attaching {{name}}", { name })} style={frameStyle(colors)}>
       <AttachmentLabel colors={colors} icon={<ActivityIndicator size="small" color={colors.foregroundMuted} />} title={name} subtitle={getFileTypeLabel(name) ?? ""} />
     </View>
   );

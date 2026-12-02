@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseManifest, validateManifest, dependencyOrder } from "../shared/fleet";
-import { parseJobCatalog } from "../shared/jobs";
+import { parseManifest, validateManifest, dependencyOrder, FleetBindingSchema } from "../shared/fleet";
+import { parseJobCatalog } from "./support/jobs";
 
 const skillDir = join(import.meta.dirname, "..", "skills", "paseo-env-bootstrap");
 
@@ -58,6 +58,26 @@ describe("environment manifest", () => {
     };
     expect(validateManifest(cyclic as never).some((issue) => issue.message.includes("cycle"))).toBe(true);
     expect(() => dependencyOrder(cyclic as never)).toThrow();
+  });
+});
+
+describe("fleet receipts", () => {
+  const identity = {
+    manifestRevision: "r1",
+    projectKey: "checkout",
+    environment: "dev",
+    serverId: "srv-dev",
+    endpointRef: "paseo-dev",
+    kind: "schedule" as const,
+    key: "daily",
+    resourceId: "sch_1",
+    path: null,
+    verifiedAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  it("reads identity-only receipts and legacy receipts with a fingerprint", () => {
+    expect(FleetBindingSchema.safeParse(identity).success).toBe(true);
+    expect(FleetBindingSchema.safeParse({ ...identity, fingerprint: "fp:0123456789abcdef" }).success).toBe(true);
   });
 });
 

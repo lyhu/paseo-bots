@@ -2,6 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRef } from "react";
 import { Pressable, View } from "react-native";
 import { nativeTokens } from "../../native";
+import { translate, useI18n, useT } from "../../i18n";
 import { measureAnchor, useMenu } from "../../ui/Menu";
 import { tooltip, tooltipsShown } from "../../ui/Tooltip";
 import { formatSessionCost, formatTokenCount, meterTone, ringRotations, type ContextUsage } from "./logic";
@@ -19,6 +20,8 @@ const AMBER_500 = "#f59e0b";
  * compact) pressing opens the same lines in a small anchored panel.
  */
 export function ContextMeter({ colors, usage, pending, glyphSize }: { colors: Colors; usage: ContextUsage | null; pending: boolean; glyphSize: number }) {
+  const tr = useT();
+  const { locale } = useI18n();
   const tokens = nativeTokens(colors);
   const menu = useMenu();
   const anchor = useRef<View>(null);
@@ -34,8 +37,8 @@ export function ContextMeter({ colors, usage, pending, glyphSize }: { colors: Co
   const tone = meterTone(usage.percent);
   const progress = tone === "danger" ? colors.statusDanger : tone === "warning" ? AMBER_500 : colors.foregroundMuted;
   const cost = usage.costUsd !== null ? formatSessionCost(usage.costUsd) : null;
-  const tokensLine = `${formatTokenCount(usage.used)} / ${formatTokenCount(usage.max)} tokens`;
-  const costLine = cost ? `Session cost ${cost}` : null;
+  const tokensLine = translate(locale, "{{used}} / {{max}} tokens", { used: formatTokenCount(usage.used), max: formatTokenCount(usage.max) });
+  const costLine = cost ? translate(locale, "Session cost {{cost}}", { cost }) : null;
   const open = async () => {
     if (tooltipsShown()) return;
     const rect = await measureAnchor(anchor);
@@ -45,9 +48,9 @@ export function ContextMeter({ colors, usage, pending, glyphSize }: { colors: Co
       anchor: rect,
       align: "end",
       width: 220,
-      title: "Context window",
+      title: tr("Context window"),
       entries: [
-        { label: `${rounded}% used`, onSelect: noop },
+        { label: translate(locale, "{{percent}}% used", { percent: rounded }), onSelect: noop },
         { label: tokensLine, onSelect: noop },
         ...(costLine ? [{ label: costLine, onSelect: noop }] : []),
       ],
@@ -57,8 +60,8 @@ export function ContextMeter({ colors, usage, pending, glyphSize }: { colors: Co
     <Pressable
       ref={anchor}
       accessibilityRole="button"
-      accessibilityLabel={`Context window ${rounded}% used`}
-      {...tooltip("Context window", "top", { lines: [`${rounded}% used`], details: costLine ? [tokensLine, costLine] : [tokensLine], delay: 0 })}
+      accessibilityLabel={translate(locale, "Context window {{percent}}% used", { percent: rounded })}
+      {...tooltip(tr("Context window"), "top", { lines: [translate(locale, "{{percent}}% used", { percent: rounded })], details: costLine ? [tokensLine, costLine] : [tokensLine], delay: 0 })}
       onPress={() => void open()}
       style={{ width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center" }}
     >

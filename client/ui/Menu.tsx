@@ -3,6 +3,7 @@ import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View, type LayoutRectangle } from "react-native";
 import { nativeTokens, useHover } from "../native";
+import { useT } from "../i18n";
 import { ui } from "../typography";
 
 // Paseo's DropdownMenu (components/ui/menu): an anchored popover on desktop and a
@@ -125,6 +126,7 @@ export function MenuProvider({ colors, compact, children }: { colors: Colors; co
 }
 
 function Popover({ colors, spec, origin, onClose }: { colors: Colors; spec: MenuSpec; origin: LayoutRectangle; onClose(): void }) {
+  const tr = useT();
   const tokens = nativeTokens(colors);
   const [height, setHeight] = useState(0);
   const width = spec.width ?? 220;
@@ -135,7 +137,7 @@ function Popover({ colors, spec, origin, onClose }: { colors: Colors; spec: Menu
   const top = height && below + height > origin.height - 8 ? Math.max(8, anchor.y - height - 4) : below;
   return (
     <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 1000 }}>
-      <Pressable accessibilityLabel="Close menu" onPress={onClose} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} />
+      <Pressable accessibilityLabel={tr("Close menu")} onPress={onClose} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} />
       <View
         accessibilityRole="menu"
         onLayout={(event) => setHeight(event.nativeEvent.layout.height)}

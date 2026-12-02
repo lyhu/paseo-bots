@@ -3,6 +3,7 @@ import { copyText, Icon } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Animated, Easing, Platform, Pressable, Text, View, type StyleProp, type TextStyle } from "react-native";
 import { nativeTokens, useHover } from "../../native";
+import { useT } from "../../i18n";
 import { speak, stopSpeaking, useSpeaking } from "../../speech";
 import { ui } from "../../typography";
 import { tooltip } from "../../ui/Tooltip";
@@ -85,7 +86,7 @@ function useShimmer(active: boolean, duration: number): { textProps: object; sty
 export const CopyButton = memo(function CopyButton({
   colors,
   getContent,
-  label = "Copy turn",
+  label,
   style,
 }: {
   colors: Colors;
@@ -93,6 +94,8 @@ export const CopyButton = memo(function CopyButton({
   label?: string;
   style?: object;
 }) {
+  const tr = useT();
+  const resolvedLabel = label ?? tr("Copy turn");
   const [copied, setCopied] = useState(false);
   const { hovered, hoverProps } = useHover();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -107,7 +110,7 @@ export const CopyButton = memo(function CopyButton({
     });
   };
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={copied ? "Copied" : label} {...tooltip(copied ? "Copied" : "Copy")} onPress={copy} {...hoverProps} style={[{ padding: 4 }, style]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={copied ? tr("Copied") : resolvedLabel} {...tooltip(copied ? tr("Copied") : tr("Copy"))} onPress={copy} {...hoverProps} style={[{ padding: 4 }, style]}>
       <Icon name={copied ? "Check" : "Copy"} size={14} color={hovered ? colors.foreground : colors.foregroundMuted} />
     </Pressable>
   );
@@ -121,13 +124,14 @@ export function MessageAction({ colors, icon, label, active = false, onPress }: 
 
 /** Reads a turn aloud in the bot's voice, or stops the reading; styled like CopyButton. */
 export function SpeakButton({ colors, text, voice }: { colors: Colors; text: string; voice: string | null }) {
+  const tr = useT();
   const speaking = useSpeaking(text);
   const { hovered, hoverProps } = useHover();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={speaking ? "Stop reading" : "Read aloud"}
-      {...tooltip(speaking ? "Stop reading" : "Read aloud")}
+      accessibilityLabel={speaking ? tr("Stop reading") : tr("Read aloud")}
+      {...tooltip(speaking ? tr("Stop reading") : tr("Read aloud"))}
       onPress={() => (speaking ? stopSpeaking() : speak(text, text, voice))}
       {...hoverProps}
       style={{ padding: 4, alignSelf: "center" }}

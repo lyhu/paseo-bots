@@ -5,7 +5,11 @@ import { ServerSheet } from "../client/library/McpSheets";
 import type { LibraryMcpServer } from "../shared/bot";
 
 const probe = vi.hoisted(() => vi.fn());
-vi.mock("@getpaseo/plugin/client", () => ({ useRpc: () => probe }));
+vi.mock("@getpaseo/plugin/client", () => ({
+  useRpc: () => probe,
+  defineTranslations: (definition: { resources: { en: unknown } }) => ({ resources: definition.resources, message: (key: string) => key }),
+  useTranslation: () => ({ locale: "en", t: (key: string) => key }),
+}));
 vi.mock("@getpaseo/plugin/client/ui", () => ({
   SettingsAction: "SettingsAction", SettingsCard: "SettingsCard", SettingsInput: "SettingsInput", SettingsRow: "SettingsRow", SettingsSection: "SettingsSection", SettingsSwitch: "SettingsSwitch", SettingsSelect: "SettingsSelect", Modal: Object.assign(({ children }: { children: import("react").ReactNode }) => children, { Content: "ModalContent" }),
 }));

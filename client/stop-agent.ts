@@ -1,10 +1,11 @@
 import type { PaseoApi } from "./paseo";
+import { translate } from "./i18n";
 
 /** Public 0.16 stop paths: deny an outstanding permission, otherwise interrupt by reopening the session. */
-export async function stopAgent(api: PaseoApi, agentId: string): Promise<void> {
+export async function stopAgent(api: PaseoApi, agentId: string, locale = "en"): Promise<void> {
   const agent = api.agents.ref(agentId);
   const snapshot = await agent.refresh();
-  if (!snapshot) throw new Error("This chat is no longer available.");
+  if (!snapshot) throw new Error(translate(locale, "This chat is no longer available."));
   const permission = snapshot.agent.pendingPermissions[0];
   if (permission) {
     try {

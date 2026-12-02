@@ -5,8 +5,9 @@ import { join } from "node:path";
 import type { PaseoApi } from "./paseo";
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { foldText } from "../shared/activity";
-import { BOT_LABEL, type Bot, type Routine } from "../shared/bot";
+import { type Bot, type Routine } from "../shared/bot";
 import { ROUTINE_LABEL } from "../shared/chat";
+import { inspectBotChat } from "./chat-inspection";
 import { ROUTINE_RUN_CARD, RoutineRecordSchema, type RoutineRecord, type RoutineRun, type RoutineRunCard, type RoutineRunDelivery } from "../shared/rpc";
 import { decide, localTimeZone } from "../shared/routines";
 import { newUuid } from "../shared/uuid";
@@ -254,16 +255,19 @@ export class RoutineScheduler {
     if (run.status !== "running") return { run, sessionReopened: false };
     if (this.stopped) throw new Error("The routine scheduler has stopped.");
     if (!run.agentId) throw new Error("The run has no chat to stop. Check its status and try again.");
-    const agent = this.host.requirePaseo().agents.ref(run.agentId);
-    const snapshot = await agent.refresh();
-    if (!snapshot || snapshot.agent.labels?.[BOT_LABEL] !== botId || snapshot.agent.labels?.[ROUTINE_LABEL] !== routineId) throw new Error("This run's original chat is no longer available.");
-    if (snapshot.agent.archivedAt) throw new Error("This run's chat is archived. Restore it before changing its state.");
-    const permission = snapshot.agent.pendingPermissions?.[0];
-    const active = snapshot.agent.status === "running" || snapshot.agent.status === "initializing";
+    const paseo = this.host.requirePaseo();
+    const chat = await inspectBotChat(paseo, run.agentId, {
+      access: { kind: "routine", botId, routineId },
+      deniedMessage: "This run's original chat is no longer available.",
+      throwOnError: true,
+    });
+    if (!chat) throw new Error("This run's original chat is no longer available.");
+    if (chat.archived) throw new Error("This run's chat is archived. Restore it before changing its state.");
+    const agent = paseo.agents.ref(run.agentId);
     let sessionReopened = false;
-    if (permission) {
-      await agent.respondToPermission({ requestId: permission.id, response: { behavior: "deny", interrupt: true, message: "The user requested cancellation of this routine run." } });
-    } else if (active) {
+    if (chat.pendingPermissionId) {
+      await agent.respondToPermission({ requestId: chat.pendingPermissionId, response: { behavior: "deny", interrupt: true, message: "The user requested cancellation of this routine run." } });
+    } else if (chat.busy) {
       // The public API has no general stop method. Reload explicitly interrupts
       // the current turn and reopens its provider session without sending a prompt.
       await agent.reload();

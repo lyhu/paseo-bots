@@ -3,6 +3,8 @@
 // memory/log/YYYY-MM-DD.md; the newest line from each chat of the last two days
 // goes into the next chat's prompt.
 
+import type { Translate } from "./translate";
+
 const REPLY_MAX = 240;
 const TITLE_MAX = 60;
 const MAX_TOOLS = 6;
@@ -189,33 +191,42 @@ interface JournalRowLike {
   removed: number;
 }
 
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+// 默认保持英文：替换 {{name}} 占位符，方便没有 Provider 的调用与测试。
+const plain: Translate = (source, values) =>
+  values
+    ? source.replace(/\{\{\s*-?\s*([^},\s]+)[^}]*\}\}/g, (match, name: string) => (values[name] === undefined ? match : String(values[name])))
+    : source;
 
 /** "Scout added 2 lines to MEMORY.md", "You deleted the clients topic" (OpenMausBot's journalSummary). */
-export function journalSummary(row: JournalRowLike, botName: string): string {
-  const who = row.actor === "bot" ? botName : "You";
-  const target = row.file === "MEMORY.md" ? "MEMORY.md" : `the ${row.file.replace(/\.md$/, "")} topic`;
-  if (row.kind === "created") return `${who} created ${target}${row.added ? ` with ${plural(row.added, "line")}` : ""}`;
-  if (row.kind === "deleted") return `${who} deleted ${target}`;
-  if (row.added && !row.removed) return `${who} added ${plural(row.added, "line")} to ${target}`;
-  if (row.removed && !row.added) return `${who} removed ${plural(row.removed, "line")} from ${target}`;
-  return `${who} rewrote ${plural(Math.max(row.added, row.removed), "line")} in ${target}`;
+export function journalSummary(row: JournalRowLike, botName: string, localize: Translate = plain): string {
+  const who = row.actor === "bot" ? botName : localize("You");
+  const target = row.file === "MEMORY.md" ? "MEMORY.md" : localize("the {{topic}} topic", { topic: row.file.replace(/\.md$/, "") });
+  const lines = (count: number) => localize(count === 1 ? "{{count}} line" : "{{count}} lines", { count });
+  if (row.kind === "created") {
+    return row.added
+      ? localize("{{who}} created {{target}} with {{lines}}", { who, target, lines: lines(row.added) })
+      : localize("{{who}} created {{target}}", { who, target });
+  }
+  if (row.kind === "deleted") return localize("{{who}} deleted {{target}}", { who, target });
+  if (row.added && !row.removed) return localize("{{who}} added {{lines}} to {{target}}", { who, target, lines: lines(row.added) });
+  if (row.removed && !row.added) return localize("{{who}} removed {{lines}} from {{target}}", { who, target, lines: lines(row.removed) });
+  return localize("{{who}} rewrote {{lines}} in {{target}}", { who, target, lines: lines(Math.max(row.added, row.removed)) });
 }
 
 /** Where a change came from. */
-export function journalSource(row: JournalRowLike): string {
-  if (row.via === "undo") return "undo";
-  if (row.via === "disk") return "changed outside the app";
-  if (row.chat) return `from chat "${row.chat.title}"`;
-  return "in the bot's settings";
+export function journalSource(row: JournalRowLike, localize: Translate = plain): string {
+  if (row.via === "undo") return localize("undo");
+  if (row.via === "disk") return localize("changed outside the app");
+  if (row.chat) return localize('from chat "{{title}}"', { title: row.chat.title });
+  return localize("in the bot's settings");
 }
 
 /** "Today", "Yesterday" or "Sat, Sep 26" for a log day (YYYY-MM-DD). */
-export function dayName(day: string, now: Date): string {
+export function dayName(day: string, now: Date, localize: Translate = plain): string {
   const [year, month, date] = day.split("-").map(Number);
   const at = new Date(year!, month! - 1, date!);
   const label = dayLabel(at, now);
-  if (label === "today") return "Today";
-  if (label === "yesterday") return "Yesterday";
+  if (label === "today") return localize("Today");
+  if (label === "yesterday") return localize("Yesterday");
   return at.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(at.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) });
 }

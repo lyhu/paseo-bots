@@ -9,6 +9,7 @@ import {
   validateInteractionResponse, type Interaction, type InteractionResponse, type InteractionSpec,
 } from "../shared/interaction";
 import { pluginDataPath } from "./bot-home";
+import { inspectBotChat } from "./chat-inspection";
 import type { BotsHost } from "./host";
 import type { PaseoApi } from "./paseo";
 import { taskStore, tasksEnabled } from "./tasks";
@@ -195,9 +196,13 @@ export class InteractionStore {
       const bot = await host.bot(card.botId);
       if (!bot || bot.archived) throw new Error("This bot is no longer available. You can still copy the card's content.");
       const agent = paseo.agents.ref(agentId);
-      const snapshot = await agent.refresh();
-      if (!snapshot || snapshot.agent.labels?.[BOT_LABEL] !== card.botId) throw new Error("The card's original chat is no longer available.");
-      if (snapshot.agent.archivedAt) throw new Error("Restore this chat before answering its card.");
+      const chat = await inspectBotChat(paseo, agentId, {
+        access: { kind: "owner", botId: card.botId },
+        deniedMessage: "The card's original chat is no longer available.",
+        throwOnError: true,
+      });
+      if (!chat) throw new Error("The card's original chat is no longer available.");
+      if (chat.archived) throw new Error("Restore this chat before answering its card.");
 
       // Persist before delivery. A failed request can have reached the daemon, so its answer is frozen.
       // Retrying sends the same message id and payload; Paseo deduplicates that client message id.
@@ -248,16 +253,12 @@ export class InteractionStore {
       }
       const value = (response.action === "dismiss" ? "dismissed" : text || selected || response.action).slice(0, 2000);
       const note = text ? response.text.slice(0, 4000) : null;
-      const tasks = await taskStore().list();
-      for (const task of tasks) {
-        for (const gate of task.gates) {
-          if (gate.status !== "pending" || gate.interactionId !== card.id) continue;
-          try {
-            await taskStore().resolveGate({ gateId: gate.gateId, value, note, by: "user" });
-          } catch (error) {
-            console.error(`paseo-bots: could not resolve gate ${gate.gateId} after its card was answered`, error);
-          }
-        }
+      const gate = await taskStore().taskForInteraction(card.id);
+      if (!gate || gate.gate.status !== "pending") return;
+      try {
+        await taskStore().resolveGate({ gateId: gate.gate.gateId, value, note, by: "user" });
+      } catch (error) {
+        console.error(`paseo-bots: could not resolve gate ${gate.gate.gateId} after its card was answered`, error);
       }
     } catch (error) {
       console.error("paseo-bots: could not look up task gates for an answered card", error);

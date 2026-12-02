@@ -9,6 +9,7 @@ import { Button, CardNote, RowText, SearchField, SectionMeta, StatusBadge } from
 import { useAppsAccounts, useAppsCatalog, useAppsInvalidate, useAppsStatus } from "./apps";
 import { AppLogo, DangerZone, PageTitle } from "./parts";
 import { errorText } from "../native";
+import { translate, useI18n, useT } from "../i18n";
 
 type Colors = PluginTheme["colors"];
 
@@ -25,6 +26,7 @@ interface AppsPageProps {
 
 /** Composio setup, then the app catalog with a Connect button per app. */
 export function AppsPage({ colors, showTitle, pending, onConnect }: AppsPageProps) {
+  const tr = useT();
   const status = useAppsStatus();
   const configured = status.data?.configured ?? false;
   const invalidate = useAppsInvalidate();
@@ -35,14 +37,16 @@ export function AppsPage({ colors, showTitle, pending, onConnect }: AppsPageProp
   }, [configured, email, organization]);
   return (
     <>
-      {showTitle ? <PageTitle colors={colors} title="Connected apps" /> : null}
-      {status.isError ? <SettingsRow label="Couldn't load Composio status" error={errorText(status.error)} /> : null}
-      {status.isLoading ? <CardNote colors={colors} loading text="Loading..." /> : configured ? <Catalog colors={colors} pending={pending} onConnect={onConnect} accountLabel={status.data?.account ? `${status.data.account.email} · ${status.data.account.organization}` : null} /> : <Setup colors={colors} />}
+      {showTitle ? <PageTitle colors={colors} title={tr("Connected apps")} /> : null}
+      {status.isError ? <SettingsRow label={tr("Couldn't load Composio status")} error={errorText(status.error)} /> : null}
+      {status.isLoading ? <CardNote colors={colors} loading text={tr("Loading...")} /> : configured ? <Catalog colors={colors} pending={pending} onConnect={onConnect} accountLabel={status.data?.account ? `${status.data.account.email} · ${status.data.account.organization}` : null} /> : <Setup colors={colors} />}
     </>
   );
 }
 
 function Setup({ colors, legacy = false }: { colors: Colors; legacy?: boolean }) {
+  const tr = useT();
+  const { locale } = useI18n();
   const startLogin = useRpc(appsLoginRpc);
   const cancelLogin = useRpc(appsCancelLoginRpc);
   const status = useAppsStatus();
@@ -77,28 +81,29 @@ function Setup({ colors, legacy = false }: { colors: Colors; legacy?: boolean })
   };
   return (
     <SettingsSection
-      title="Composio"
+      title={tr("Composio")}
       info={legacy
-        ? "This host uses a saved project key. Sign in to switch to your personal Composio account and its apps. Existing project connections stay in their original project."
-        : "Sign in to your Composio account in your browser, then choose which apps your bots can use. Your credentials stay on this host."}
+        ? tr("This host uses a saved project key. Sign in to switch to your personal Composio account and its apps. Existing project connections stay in their original project.")
+        : tr("Sign in to your Composio account in your browser, then choose which apps your bots can use. Your credentials stay on this host.")}
     >
       <SettingsCard>
         {login ? (
           <>
-            <SettingsRow label="Waiting for Composio approval" hint={`Check that the browser shows code ${login.code}. Sign-in expires at ${new Date(login.expiresAt).toLocaleTimeString()}.`} />
-            <SettingsAction label="Continue sign-in" actionLabel="Open browser" onPress={() => void openExternalUrl(login.url).catch((caught) => setError(errorText(caught)))} />
-            <SettingsAction label="Cancel sign-in" actionLabel="Cancel" disabled={busy} onPress={() => void cancel()} />
+            <SettingsRow label={tr("Waiting for Composio approval")} hint={translate(locale, "Check that the browser shows code {{code}}. Sign-in expires at {{time}}.", { code: login.code, time: new Date(login.expiresAt).toLocaleTimeString() })} />
+            <SettingsAction label={tr("Continue sign-in")} actionLabel={tr("Open browser")} onPress={() => void openExternalUrl(login.url).catch((caught) => setError(errorText(caught)))} />
+            <SettingsAction label={tr("Cancel sign-in")} actionLabel={tr("Cancel")} disabled={busy} onPress={() => void cancel()} />
           </>
         ) : (
-          <SettingsAction label="Sign in to Composio" hint="Approve access in your browser" actionLabel={busy ? "Opening..." : "Sign in"} disabled={busy} onPress={() => void start()} />
+          <SettingsAction label={tr("Sign in to Composio")} hint={tr("Approve access in your browser")} actionLabel={busy ? tr("Opening...") : tr("Sign in")} disabled={busy} onPress={() => void start()} />
         )}
-        {error || status.data?.loginError ? <SettingsRow label="Couldn't sign in" error={error ?? status.data?.loginError ?? undefined} /> : null}
+        {error || status.data?.loginError ? <SettingsRow label={tr("Couldn't sign in")} error={error ?? status.data?.loginError ?? undefined} /> : null}
       </SettingsCard>
     </SettingsSection>
   );
 }
 
 function Catalog({ colors, pending, onConnect, accountLabel }: { colors: Colors; pending: string | null; onConnect(slug: string): void; accountLabel: string | null }) {
+  const tr = useT();
   const catalog = useAppsCatalog(true);
   const accounts = useAppsAccounts(true, pending !== null);
   const removeKey = useRpc(appsRemoveKeyRpc);
@@ -113,33 +118,33 @@ function Catalog({ colors, pending, onConnect, accountLabel }: { colors: Colors;
     <>
       {!accountLabel ? <Setup colors={colors} legacy /> : null}
       <View style={{ marginBottom: 12 }}>
-        <SearchField colors={colors} value={query} onChangeText={setQuery} placeholder="Search apps" />
+        <SearchField colors={colors} value={query} onChangeText={setQuery} placeholder={tr("Search apps")} />
       </View>
-      <SettingsSection title="Apps" trailing={apps.length ? <SectionMeta colors={colors} text={`${apps.length.toLocaleString()} apps`} /> : undefined}>
+      <SettingsSection title={tr("Apps")} trailing={apps.length ? <SectionMeta colors={colors} text={tr("{{count}} apps", { count: apps.length.toLocaleString() })} /> : undefined}>
         <SettingsCard>
-          {catalog.isLoading ? <CardNote colors={colors} loading text="Loading apps..." /> : null}
-          {catalog.isError ? <SettingsRow label="Couldn't load the apps" error={catalog.error instanceof Error ? catalog.error.message : String(catalog.error)} /> : null}
-          {!catalog.isLoading && !catalog.isError && matches.length === 0 ? <CardNote colors={colors} text={query.trim() ? `No apps match "${query.trim()}"` : "No apps"} /> : null}
+          {catalog.isLoading ? <CardNote colors={colors} loading text={tr("Loading apps...")} /> : null}
+          {catalog.isError ? <SettingsRow label={tr("Couldn't load the apps")} error={catalog.error instanceof Error ? catalog.error.message : String(catalog.error)} /> : null}
+          {!catalog.isLoading && !catalog.isError && matches.length === 0 ? <CardNote colors={colors} text={query.trim() ? tr('No apps match "{{query}}"', { query: query.trim() }) : tr("No apps")} /> : null}
           {shown.map((app) => (
             <View key={app.slug} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, paddingHorizontal: 16, minHeight: 56 }}>
               <AppLogo colors={colors} app={app} />
               <RowText colors={colors} label={app.name} hint={app.description || null} hintLines={1} />
               {connected.has(app.slug) ? (
-                <StatusBadge colors={colors} label="Connected" variant="success" />
+                <StatusBadge colors={colors} label={tr("Connected")} variant="success" />
               ) : (
-                <Button colors={colors} variant="outline" label={pending === app.slug ? "Waiting..." : "Connect"} loading={pending === app.slug} disabled={pending !== null && pending !== app.slug} onPress={() => onConnect(app.slug)} />
+                <Button colors={colors} variant="outline" label={pending === app.slug ? tr("Waiting...") : tr("Connect")} loading={pending === app.slug} disabled={pending !== null && pending !== app.slug} onPress={() => onConnect(app.slug)} />
               )}
             </View>
           ))}
-          {matches.length > SHOWN ? <CardNote colors={colors} text={`Showing ${SHOWN} of ${matches.length.toLocaleString()}. Search to find more.`} /> : null}
+          {matches.length > SHOWN ? <CardNote colors={colors} text={tr("Showing {{shown}} of {{total}}. Search to find more.", { shown: SHOWN, total: matches.length.toLocaleString() })} /> : null}
         </SettingsCard>
       </SettingsSection>
       <DangerZone
-        label="Composio account"
-        hint={accountLabel ?? "Connected with a saved project key"}
-        actionLabel="Sign out"
-        confirmTitle="Sign out of Composio?"
-        confirmMessage="Bots lose access to connected apps on this host until you sign in again. Your app connections stay in Composio."
+        label={tr("Composio account")}
+        hint={accountLabel ?? tr("Connected with a saved project key")}
+        actionLabel={tr("Sign out")}
+        confirmTitle={tr("Sign out of Composio?")}
+        confirmMessage={tr("Bots lose access to connected apps on this host until you sign in again. Your app connections stay in Composio.")}
         onConfirm={() => void removeKey({}).then(invalidate)}
       />
     </>

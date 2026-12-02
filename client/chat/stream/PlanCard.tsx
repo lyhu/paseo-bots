@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PlanOutcome } from "../../../shared/tools";
 import { Markdown } from "../../Markdown";
+import { translate, useI18n } from "../../i18n";
 import { ui } from "../../typography";
 
 type Colors = PluginTheme["colors"];
@@ -31,8 +32,9 @@ export function PlanCard(props: PlanCardProps) {
 }
 
 function PlanCardContent({ colors, title, description, text, outcome, footer, disableOuterSpacing = false }: PlanCardProps) {
+  const { locale } = useI18n();
   const [expanded, setExpanded] = useState(outcome !== "rejected" && outcome !== "canceled");
-  const resolvedTitle = title ?? (!outcome || outcome === "pending" ? "Plan" : TITLES[outcome]);
+  const resolvedTitle = title ?? (!outcome || outcome === "pending" ? translate(locale, "Plan") : translate(locale, TITLES[outcome]));
   return (
     <View
       style={{

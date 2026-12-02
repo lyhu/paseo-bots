@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BOT_LABEL } from "../shared/bot";
+import { TaskSchema } from "../shared/tasks";
 import { pluginDataPath } from "../server/bot-home";
 import { listPendingWork } from "../server/pending";
 import { fakeHost, makeBot } from "./helpers";
@@ -19,6 +20,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  delete process.env.PASEO_BOTS_TASKS;
   if (previousHome === undefined) delete process.env.PASEO_HOME;
   else process.env.PASEO_HOME = previousHome;
   await rm(home, { recursive: true, force: true });
@@ -93,7 +95,7 @@ describe("pending list RPC data", () => {
     await writeProposals([proposalRecord("p-aaaaaaaaaa", "bot-1"), proposalRecord("p-bbbbbbbbbb", "bot-1", "accepted")]);
 
     const result = await listPendingWork(host);
-    expect(result.coverage).toEqual({ permissions: true, proposals: true, interactions: true });
+    expect(result.coverage).toEqual({ permissions: true, proposals: true, interactions: true, tasks: true, gates: true });
     expect(result.remoteSkipped).toBe(1);
     expect(result.items.map((item) => `${item.kind}:${item.requestId}`).sort()).toEqual([
       "interaction:i-123456789012345678901234",
@@ -113,7 +115,7 @@ describe("pending list RPC data", () => {
     await writeFile(join(pluginDataPath(), "proposals.json"), "not json", "utf8");
 
     const result = await listPendingWork(host);
-    expect(result.coverage).toEqual({ permissions: true, proposals: false, interactions: true });
+    expect(result.coverage).toEqual({ permissions: true, proposals: false, interactions: true, tasks: true, gates: true });
     expect(result.items.map((item) => item.kind).sort()).toEqual(["interaction", "permission"]);
   });
 
@@ -124,7 +126,7 @@ describe("pending list RPC data", () => {
     await writeInteraction(interactionCard("i-123456789012345678901234", "bot-gone", "chat-card"));
 
     const result = await listPendingWork(host);
-    expect(result.coverage).toEqual({ permissions: true, proposals: true, interactions: true });
+    expect(result.coverage).toEqual({ permissions: true, proposals: true, interactions: true, tasks: true, gates: true });
     expect(result.items.map((item) => `${item.botId}:${item.requestId}`)).toEqual(["bot-1:p-aaaaaaaaaa"]);
   });
 
@@ -145,5 +147,64 @@ describe("pending list RPC data", () => {
       expect.objectContaining({ botId: "bot-2", kind: "proposal", requestId: "p-bbbbbbbbbb" }),
     ]));
     expect(result.items.every((item) => item.botId === "bot-2")).toBe(true);
+  });
+
+  it("aggregates attention tasks and pending gates, leaving out a deleted bot's rows", async () => {
+    process.env.PASEO_BOTS_TASKS = "1";
+    const host = fakeHost([makeBot({ id: "bot-1" })]);
+    host.attach(fakePaseo({ "bot-1": [] }));
+    const at = "2026-09-27T04:00:00.000Z";
+    const tasks = [
+      TaskSchema.parse({
+        taskId: "t-failed000001",
+        objective: "Fix the build",
+        targetBotId: "bot-1",
+        requester: { kind: "user" },
+        requestKey: null,
+        result: null,
+        status: "failed",
+        activeDispatchId: "d-aaaaaaaaaaaa",
+        attempts: [{ dispatchId: "d-aaaaaaaaaaaa", taskId: "t-failed000001", index: 1, agentId: "chat-worker", placement: { kind: "bot-home" }, state: "failed", retryOf: null, startedAt: at, settledAt: at, heartbeatAt: null }],
+        createdAt: at,
+        updatedAt: at,
+      }),
+      TaskSchema.parse({
+        taskId: "t-gone00000001",
+        objective: "Deleted requester",
+        targetBotId: "bot-gone",
+        requester: { kind: "user" },
+        requestKey: null,
+        result: null,
+        status: "failed",
+        activeDispatchId: "d-bbbbbbbbbbbb",
+        attempts: [{ dispatchId: "d-bbbbbbbbbbbb", taskId: "t-gone00000001", index: 1, agentId: "chat-gone", placement: { kind: "bot-home" }, state: "failed", retryOf: null, startedAt: at, settledAt: at, heartbeatAt: null }],
+        createdAt: at,
+        updatedAt: at,
+      }),
+      TaskSchema.parse({
+        taskId: "t-gated0000001",
+        objective: "Ask before shipping",
+        targetBotId: "bot-1",
+        requester: { kind: "user" },
+        requestKey: null,
+        result: null,
+        status: "waiting-gate",
+        activeDispatchId: null,
+        gates: [{ gateId: "g-aaaaaaaaaaaa", taskId: "t-gated0000001", question: "Ship the release?", status: "pending", interactionId: "i-1", chatId: "chat-gate", resolution: null, createdAt: at }],
+        createdAt: at,
+        updatedAt: at,
+      }),
+    ];
+    await mkdir(pluginDataPath(), { recursive: true });
+    await writeFile(join(pluginDataPath(), "tasks.json"), JSON.stringify(tasks), "utf8");
+
+    const result = await listPendingWork(host);
+    expect(result.coverage).toEqual({ permissions: true, proposals: true, interactions: true, tasks: true, gates: true });
+    expect(result.items.map((item) => `${item.kind}:${item.requestId}`)).toEqual([
+      "task:t-failed000001",
+      "gate:g-aaaaaaaaaaaa",
+    ]);
+    expect(result.items.find((item) => item.kind === "gate")).toMatchObject({ botId: "bot-1", agentId: "chat-gate", detail: "Ask before shipping" });
+    expect(result.items.some((item) => item.requestId === "t-gone00000001")).toBe(false);
   });
 });

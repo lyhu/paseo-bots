@@ -5,6 +5,7 @@ import type { AppRule } from "../../shared/bot";
 import { useBotHost } from "../data";
 import { connectedApps, useAppsAccounts, useAppsCatalog, useAppsStatus } from "../library/apps";
 import { AppLogo } from "../library/parts";
+import { translate, useI18n, useT } from "../i18n";
 import { useOpenLibrary } from "../navigation";
 import { AppAccessSheet } from "./AppAccessSheet";
 import type { PanelProps } from "./BotPanel";
@@ -13,10 +14,14 @@ import { CardNote, PressableRow, RowText, SectionLink, Switch } from "./controls
 const STATUS_HINT = { connected: null, pending: "Waiting for sign-in", failed: "Sign-in failed. Connect it again in Skills & Tools." } as const;
 
 /** A bot's limits on an app in a few words: "Read-only · work". */
-function ruleHint(rule: AppRule | undefined, accounts: readonly AppAccount[], appName: string): string | null {
+function ruleHint(rule: AppRule | undefined, accounts: readonly AppAccount[], appName: string, locale: string): string | null {
   if (!rule) return null;
   const account = accounts.find((entry) => entry.id === rule.account);
-  const tools = rule.tools === "read" ? "Read-only" : Array.isArray(rule.tools) ? `${rule.tools.length} ${rule.tools.length === 1 ? "tool" : "tools"}` : null;
+  const tools = rule.tools === "read"
+    ? translate(locale, "Read-only")
+    : Array.isArray(rule.tools)
+      ? (rule.tools.length === 1 ? translate(locale, "{{count}} tool", { count: rule.tools.length }) : translate(locale, "{{count}} tools", { count: rule.tools.length }))
+      : null;
   return [tools, account ? accountLabel(account, appName) : null].filter(Boolean).join(" · ") || null;
 }
 
@@ -26,6 +31,8 @@ function ruleHint(rule: AppRule | undefined, accounts: readonly AppAccount[], ap
  * opens the bot's limits on the app.
  */
 export function AppsPicker({ colors, bot, localHost, onPatch }: Pick<PanelProps, "colors" | "bot" | "localHost" | "onPatch">) {
+  const tr = useT();
+  const { locale } = useI18n();
   const openLibrary = useOpenLibrary();
   const host = useBotHost(bot.hostId, localHost);
   const status = useAppsStatus();
@@ -40,23 +47,23 @@ export function AppsPicker({ colors, bot, localHost, onPatch }: Pick<PanelProps,
 
   return (
     <SettingsSection
-      title="Connected apps"
-      info="Apps signed in through Composio on this host. Switched-on apps are reachable through the bot's composio MCP server. Open one to limit its tools or keep the bot to one account."
-      trailing={<SectionLink colors={colors} icon="ArrowUpRight" label="Skills & Tools" onPress={() => openLibrary({ kind: "apps" })} />}
+      title={tr("Connected apps")}
+      info={tr("Apps signed in through Composio on this host. Switched-on apps are reachable through the bot's composio MCP server. Open one to limit its tools or keep the bot to one account.")}
+      trailing={<SectionLink colors={colors} icon="ArrowUpRight" label={tr("Skills & Tools")} onPress={() => openLibrary({ kind: "apps" })} />}
     >
       <SettingsCard>
-        {!host.isLocal ? <CardNote colors={colors} text="Only bots on this host can use connected apps" /> : null}
-        {host.isLocal && status.data && !configured ? <CardNote colors={colors} text="Not set up yet" /> : null}
-        {host.isLocal && configured && accounts.isLoading ? <CardNote colors={colors} loading text="Loading..." /> : null}
-        {host.isLocal && configured && !accounts.isLoading && apps.length === 0 ? <CardNote colors={colors} text="No apps connected yet" /> : null}
+        {!host.isLocal ? <CardNote colors={colors} text={tr("Only bots on this host can use connected apps")} /> : null}
+        {host.isLocal && status.data && !configured ? <CardNote colors={colors} text={tr("Not set up yet")} /> : null}
+        {host.isLocal && configured && accounts.isLoading ? <CardNote colors={colors} loading text={tr("Loading...")} /> : null}
+        {host.isLocal && configured && !accounts.isLoading && apps.length === 0 ? <CardNote colors={colors} text={tr("No apps connected yet")} /> : null}
         {host.isLocal && configured
           ? apps.map((app) => (
-              <PressableRow key={app.slug} colors={colors} accessibilityLabel={`${app.name} tools and account`} onPress={() => setEditing(app.slug)}>
+              <PressableRow key={app.slug} colors={colors} accessibilityLabel={tr("{{name}} tools and account", { name: app.name })} onPress={() => setEditing(app.slug)}>
                 {({ hovered }) => (
                   <>
                     <AppLogo colors={colors} app={app} />
-                    <RowText colors={colors} label={app.name} hint={STATUS_HINT[app.status] ?? ruleHint(bot.appRules[app.slug], appAccounts(app.slug), app.name)} />
-                    <Switch colors={colors} label={`Use ${app.name}`} value={bot.apps.includes(app.slug)} onValueChange={(on) => toggle(app.slug, on)} />
+                    <RowText colors={colors} label={app.name} hint={STATUS_HINT[app.status] ? translate(locale, STATUS_HINT[app.status]!) : ruleHint(bot.appRules[app.slug], appAccounts(app.slug), app.name, locale)} />
+                    <Switch colors={colors} label={tr("Use {{name}}", { name: app.name })} value={bot.apps.includes(app.slug)} onValueChange={(on) => toggle(app.slug, on)} />
                     <Icon name="ChevronRight" size={14} color={hovered ? colors.foreground : colors.foregroundMuted} />
                   </>
                 )}

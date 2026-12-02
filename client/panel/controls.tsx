@@ -5,6 +5,7 @@ import { ActivityIndicator, Platform, Pressable, Text, View, useWindowDimensions
 import { MONO_FONT, MONO_PROPS, nativeTokens, useHover, withAlpha } from "../native";
 import { fieldStateStyle, multilineStyle } from "../theme";
 import { code, ui } from "../typography";
+import { useT } from "../i18n";
 import { measureAnchor } from "../ui/Menu";
 import { tooltip } from "../ui/Tooltip";
 
@@ -230,6 +231,7 @@ export function InputField({ colors, label, hint, error, initialValue, monospace
 
 /** Paseo's SearchField: 6/12 padding, radius 6, focus lifts to surface2 + borderAccent, clear X. */
 export function SearchField({ colors, value, onChangeText, placeholder }: { colors: Colors; value: string; onChangeText(text: string): void; placeholder: string }) {
+  const tr = useT();
   const [focused, setFocused] = useState(false);
   const tokens = nativeTokens(colors);
   return (
@@ -262,7 +264,7 @@ export function SearchField({ colors, value, onChangeText, placeholder }: { colo
         style={{ flex: 1, minWidth: 0, padding: 0, height: 20, fontSize: ui(14), color: colors.foreground, outlineWidth: 0 }}
       />
       {value.length > 0 ? (
-        <Pressable accessibilityRole="button" accessibilityLabel="Clear search" {...tooltip("Clear search")} hitSlop={8} onPress={() => onChangeText("")}>
+        <Pressable accessibilityRole="button" accessibilityLabel={tr("Clear search")} {...tooltip(tr("Clear search"))} hitSlop={8} onPress={() => onChangeText("")}>
           <Icon name="X" size={14} color={colors.foregroundMuted} />
         </Pressable>
       ) : null}
@@ -430,16 +432,17 @@ export function DrillRow({ colors, label, hint, error, trailing, onPress, hintLi
  * when open) and the medium-weight label. Settings people rarely need wait behind it.
  */
 export function AdvancedToggle({ colors, open, onToggle }: { colors: Colors; open: boolean; onToggle(): void }) {
+  const tr = useT();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={open ? "Hide advanced" : "Show advanced"}
+      accessibilityLabel={open ? tr("Hide advanced") : tr("Show advanced")}
       accessibilityState={{ expanded: open }}
       onPress={onToggle}
       style={{ flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "flex-start", paddingVertical: 4, marginBottom: open ? 16 : 0 }}
     >
       <Icon name={open ? "ChevronDown" : "ChevronRight"} size={16} color={colors.foregroundMuted} />
-      <Text style={{ fontSize: ui(14), fontWeight: "500", color: colors.foreground }}>Advanced</Text>
+      <Text style={{ fontSize: ui(14), fontWeight: "500", color: colors.foreground }}>{tr("Advanced")}</Text>
     </Pressable>
   );
 }

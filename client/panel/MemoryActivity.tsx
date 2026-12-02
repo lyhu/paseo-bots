@@ -6,7 +6,8 @@ import { ActivityIndicator, Text, View } from "react-native";
 import { dayName, journalSource, journalSummary } from "../../shared/activity";
 import type { Bot } from "../../shared/bot";
 import { memoryJournalRpc, memoryLogDeleteRpc, memoryLogRpc, memoryUndoRpc, type JournalRow } from "../../shared/rpc";
-import { relativeTime } from "../../shared/time";
+import { formatRelativeTime } from "../i18n/format";
+import { translate, useI18n, useT } from "../i18n";
 import { ToolCallDetailsContent } from "../chat/stream/details";
 import { confirmDialog, errorText, MONO_FONT, MONO_PROPS } from "../native";
 import { code, codeLine, ui } from "../typography";
@@ -34,6 +35,8 @@ export function useDailyLog(botId: string) {
 
 /** Every change to the memory files, by the bot or by you; one opens with its diff and Undo. */
 export function ChangesSheet({ colors, bot, onUndone, onClose }: { colors: Colors; bot: Bot; onUndone(): void; onClose(): void }) {
+  const tr = useT();
+  const { locale } = useI18n();
   const query = useMemoryJournal(bot.id);
   const undo = useRpc(memoryUndoRpc);
   const queryClient = useQueryClient();
@@ -50,7 +53,7 @@ export function ChangesSheet({ colors, bot, onUndone, onClose }: { colors: Color
       onUndone();
       setOpen(null);
     } catch (error) {
-      toast.error(`Couldn't undo: ${errorText(error)}`);
+      toast.error(translate(locale, "Couldn't undo: {{error}}", { error: errorText(error) }));
     } finally {
       setBusy(false);
     }
@@ -59,18 +62,18 @@ export function ChangesSheet({ colors, bot, onUndone, onClose }: { colors: Color
   if (open) {
     const file = open.file === "MEMORY.md" ? open.file : `memory/${open.file}`;
     return (
-      <Modal title={journalSummary(open, bot.name)} open onOpenChange={(value) => !value && !busy && onClose()}>
+      <Modal title={journalSummary(open, bot.name, tr)} open onOpenChange={(value) => !value && !busy && onClose()}>
         <Modal.Content>
-          <Text style={{ fontSize: ui(14), color: colors.foregroundMuted }}>{`${file} · ${relativeTime(open.at)} · ${journalSource(open)}`}</Text>
+          <Text style={{ fontSize: ui(14), color: colors.foregroundMuted }}>{`${file} · ${formatRelativeTime(open.at, locale)} · ${journalSource(open, tr)}`}</Text>
           {open.diff ? (
             <ToolCallDetailsContent colors={colors} detail={{ type: "edit", filePath: file, unifiedDiff: open.diff }} maxHeight={420} />
           ) : (
-            <Text style={{ fontSize: ui(14), color: colors.foregroundMuted }}>{open.kind === "deleted" ? "The file was deleted." : "Too large to show."}</Text>
+            <Text style={{ fontSize: ui(14), color: colors.foregroundMuted }}>{open.kind === "deleted" ? tr("The file was deleted.") : tr("Too large to show.")}</Text>
           )}
-          {!open.canUndo ? <Text style={{ fontSize: ui(13), color: colors.foregroundMuted }}>The earlier version was too large to keep, so this can't be undone.</Text> : null}
+          {!open.canUndo ? <Text style={{ fontSize: ui(13), color: colors.foregroundMuted }}>{tr("The earlier version was too large to keep, so this can't be undone.")}</Text> : null}
           <SheetActions>
-            <Button colors={colors} variant="ghost" label="Back" disabled={busy} onPress={() => setOpen(null)} />
-            <Button colors={colors} variant="default" label={busy ? "Undoing..." : "Undo"} disabled={!open.canUndo || busy} onPress={() => void revert(open)} />
+            <Button colors={colors} variant="ghost" label={tr("Back")} disabled={busy} onPress={() => setOpen(null)} />
+            <Button colors={colors} variant="default" label={busy ? tr("Undoing...") : tr("Undo")} disabled={!open.canUndo || busy} onPress={() => void revert(open)} />
           </SheetActions>
         </Modal.Content>
       </Modal>
@@ -78,13 +81,13 @@ export function ChangesSheet({ colors, bot, onUndone, onClose }: { colors: Color
   }
 
   return (
-    <Modal title="Memory changes" open onOpenChange={(value) => !value && onClose()}>
+    <Modal title={tr("Memory changes")} open onOpenChange={(value) => !value && onClose()}>
       <Modal.Content>
-        <Text style={{ fontSize: ui(14), color: colors.foregroundMuted }}>Every change to the memory files, by the bot or by you. Undo puts a file back the way it was before that change.</Text>
+        <Text style={{ fontSize: ui(14), color: colors.foregroundMuted }}>{tr("Every change to the memory files, by the bot or by you. Undo puts a file back the way it was before that change.")}</Text>
         <SettingsCard>
-          {rows.length === 0 ? <CardNote colors={colors} text={query.isLoading ? "Loading..." : "No changes yet"} loading={query.isLoading} /> : null}
+          {rows.length === 0 ? <CardNote colors={colors} text={query.isLoading ? tr("Loading...") : tr("No changes yet")} loading={query.isLoading} /> : null}
           {rows.map((row) => (
-            <DrillRow key={row.id} colors={colors} label={journalSummary(row, bot.name)} hint={`${relativeTime(row.at)} · ${journalSource(row)}`} onPress={() => setOpen(row)} />
+            <DrillRow key={row.id} colors={colors} label={journalSummary(row, bot.name, tr)} hint={`${formatRelativeTime(row.at, locale)} · ${journalSource(row, tr)}`} onPress={() => setOpen(row)} />
           ))}
         </SettingsCard>
       </Modal.Content>
@@ -94,6 +97,8 @@ export function ChangesSheet({ colors, bot, onUndone, onClose }: { colors: Color
 
 /** The bot's daily log, a day at a time; a day can be deleted. */
 export function LogSheet({ colors, bot, onClose }: { colors: Colors; bot: Bot; onClose(): void }) {
+  const tr = useT();
+  const { locale } = useI18n();
   const query = useDailyLog(bot.id);
   const [open, setOpen] = useState<string | null>(null);
   const days = (query.data?.days ?? []).slice(0, DAYS);
@@ -101,15 +106,15 @@ export function LogSheet({ colors, bot, onClose }: { colors: Colors; bot: Bot; o
 
   if (open) return <LogDay colors={colors} bot={bot} day={open} onBack={() => setOpen(null)} onClose={onClose} />;
   return (
-    <Modal title="Daily log" open onOpenChange={(value) => !value && onClose()}>
+    <Modal title={tr("Daily log")} open onOpenChange={(value) => !value && onClose()}>
       <Modal.Content>
         <Text style={{ fontSize: ui(14), color: colors.foregroundMuted }}>
-          After each finished turn the app adds a line: what the bot said and which tools it used. It isn't loaded into chats; the bot looks things up in it with search_chats.
+          {tr("After each finished turn the app adds a line: what the bot said and which tools it used. It isn't loaded into chats; the bot looks things up in it with search_chats.")}
         </Text>
         <SettingsCard>
-          {days.length === 0 ? <CardNote colors={colors} text={query.isLoading ? "Loading..." : "No entries yet"} loading={query.isLoading} /> : null}
+          {days.length === 0 ? <CardNote colors={colors} text={query.isLoading ? tr("Loading...") : tr("No entries yet")} loading={query.isLoading} /> : null}
           {days.map((entry) => (
-            <DrillRow key={entry.day} colors={colors} label={dayName(entry.day, now)} hint={`${entry.lines} ${entry.lines === 1 ? "entry" : "entries"}`} onPress={() => setOpen(entry.day)} />
+            <DrillRow key={entry.day} colors={colors} label={dayName(entry.day, now, tr)} hint={translate(locale, entry.lines === 1 ? "{{count}} entry" : "{{count}} entries", { count: entry.lines })} onPress={() => setOpen(entry.day)} />
           ))}
         </SettingsCard>
       </Modal.Content>
@@ -118,6 +123,8 @@ export function LogSheet({ colors, bot, onClose }: { colors: Colors; bot: Bot; o
 }
 
 function LogDay({ colors, bot, day, onBack, onClose }: { colors: Colors; bot: Bot; day: string; onBack(): void; onClose(): void }) {
+  const tr = useT();
+  const { locale } = useI18n();
   const log = useRpc(memoryLogRpc);
   const remove = useRpc(memoryLogDeleteRpc);
   const queryClient = useQueryClient();
@@ -125,14 +132,14 @@ function LogDay({ colors, bot, day, onBack, onClose }: { colors: Colors; bot: Bo
   const text = useQuery({ queryKey: [...logKey(bot.id), day], queryFn: () => log({ botId: bot.id, day }) });
 
   const destroy = async () => {
-    const label = dayName(day, new Date());
-    if (!(await confirmDialog({ title: "Delete log", message: `Delete the log for ${label}? This cannot be undone.`, confirmLabel: "Delete", destructive: true }))) return;
+    const label = dayName(day, new Date(), tr);
+    if (!(await confirmDialog({ title: tr("Delete log"), message: translate(locale, "Delete the log for {{label}}? This cannot be undone.", { label }), confirmLabel: tr("Delete"), destructive: true }))) return;
     try {
       await remove({ botId: bot.id, day });
       await queryClient.invalidateQueries({ queryKey: logKey(bot.id) });
       onBack();
     } catch (error) {
-      toast.error(`Couldn't delete: ${errorText(error)}`);
+      toast.error(translate(locale, "Couldn't delete: {{error}}", { error: errorText(error) }));
     }
   };
 
@@ -142,14 +149,14 @@ function LogDay({ colors, bot, day, onBack, onClose }: { colors: Colors; bot: Bo
         <View style={{ padding: 16, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, minHeight: 120 }}>
           {text.data ? (
             <Text selectable {...MONO_PROPS} style={{ fontFamily: MONO_FONT, fontSize: code(), lineHeight: codeLine(), color: colors.foreground }}>
-              {text.data.text?.trim() || "This day's log is empty."}
+              {text.data.text?.trim() || tr("This day's log is empty.")}
             </Text>
           ) : (
             <ActivityIndicator size="small" color={colors.foregroundMuted} />
           )}
         </View>
-        <SheetActions leading={<Button colors={colors} variant="ghost" label="Delete" icon="Trash2" onPress={() => void destroy()} />}>
-          <Button colors={colors} variant="default" label="Back" onPress={onBack} />
+        <SheetActions leading={<Button colors={colors} variant="ghost" label={tr("Delete")} icon="Trash2" onPress={() => void destroy()} />}>
+          <Button colors={colors} variant="default" label={tr("Back")} onPress={onBack} />
         </SheetActions>
       </Modal.Content>
     </Modal>

@@ -18,7 +18,7 @@ import {
 import type { BotsHost } from "./host";
 import type { Relay } from "./relay";
 import { taskStore, tasksEnabled, type Tasks } from "./tasks";
-import { dispatchTaskToBot } from "./tools/tasks";
+import { dispatchTaskToBot } from "./task-dispatch";
 
 // The RPC surface over the task store: queries, mutations and the coordinator's
 // watch. The handlers stay thin; the store owns the state machine and the queue.

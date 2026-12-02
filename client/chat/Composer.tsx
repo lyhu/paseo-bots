@@ -1,23 +1,25 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import type { PaseoAgent, PaseoAgentSendOptions } from "../paseo";
+import type { PaseoAgent } from "../paseo";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, SettingsAction, SettingsCard, SettingsRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View, useWindowDimensions, type TextInput as NativeTextInput } from "react-native";
-import { newAttachmentId, normalizeMimeType, preflightFile, toWire, type ComposerAttachment } from "../../shared/attachments";
+import { newAttachmentId, normalizeMimeType, preflightFile, type ComposerAttachment } from "../../shared/attachments";
 import type { Bot } from "../../shared/bot";
 import { uploadRpc } from "../../shared/rpc";
-import { expandLearn, LEARN_COMMAND } from "../../shared/skills";
+import { LEARN_COMMAND } from "../../shared/skills";
 import { AttachmentPill, PendingAttachmentPill } from "../AttachmentPill";
 import type { BotHost } from "../data";
 import { homeIndicatorInset } from "../keyboard";
+import { translate, useI18n, useT } from "../i18n";
 import { CONTENT_MAX_WIDTH, errorText, nativeTokens, placeholderColor, useHover } from "../native";
-import { newMessageId, rememberSent } from "../sent-attachments";
+import { newMessageId } from "../sent-attachments";
 import { stopAgent } from "../stop-agent";
 import { measureAnchor, useMenu, type MenuEntry } from "../ui/Menu";
 import { decodeUtf8, domNode, focusWithRetries, listenForFileDrop, listenForImagePaste, pickFileHandles, surfaceIsVisible, type FileHandle } from "../web";
 import { content, ui } from "../typography";
 import type { ChatPaneProps, OutgoingMessage } from "../ChatPane";
+import { ChatAgentControls } from "./composer/ChatAgentControls";
 import { CommandMenu } from "./composer/CommandMenu";
 import { ContextMeter } from "./composer/ContextMeter";
 import { queueMessage, requeueFront, takeQueuedMessage, useDraftAttachmentPending, useDraftCreationPending, useDraftStore, useQueue, useQueuePaused } from "./composer/drafts";
@@ -26,7 +28,6 @@ import { beginDraftAttachments, draftCreationGuard, isDraftAttachmentPending, is
 import { setQueuePaused } from "./composer/queue-pause";
 import { useInputHeight } from "./composer/height";
 import {
-  activeTurnBehaviorFor,
   applyCommand,
   commandQuery,
   composerDraftKey,
@@ -53,6 +54,7 @@ import {
   withPluginCommands,
 } from "./composer/logic";
 import { useSendBehavior } from "./composer/storage";
+import { deliverOutgoing } from "./session/outbox";
 import { tooltip } from "../ui/Tooltip";
 
 type Colors = PluginTheme["colors"];
@@ -62,7 +64,6 @@ const web = Platform.OS === "web";
 /** Paseo's palette: red-600 for the stop button, red-500 for inline send errors. */
 const RED_600 = "#dc2626";
 const RED_500 = "#ef4444";
-const FAILED_TO_SEND = "Failed to send message";
 
 interface ComposerProps {
   colors: Colors;
@@ -75,6 +76,8 @@ interface ComposerProps {
   /** The chat's live agent snapshot: pending permissions (stop), last usage (context meter). */
   agent?: PaseoAgent | null;
   onStart(message: OutgoingMessage): Promise<void>;
+  /** Opens the bot's Model settings from the composer's model menu. */
+  onOpenModelSettings?: () => void;
 }
 
 /** One composer per chat, so each chat keeps its own draft, height and queue. */
@@ -92,7 +95,9 @@ const commandCache = new Map<string, Promise<{ commands: SlashCommand[]; error: 
 // send error above a surface1 card with a borderAccent frame, radius 16; attachment tray,
 // auto-growing input, then a toolbar with "Add attachment" on the left and the context
 // meter and send/stop button on the right.
-function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpen, agent, onStart, draftKey }: ComposerProps & { draftKey: string }) {
+function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpen, agent, onStart, onOpenModelSettings, draftKey }: ComposerProps & { draftKey: string }) {
+  const tr = useT();
+  const { locale } = useI18n();
   const toast = useToast();
   const menu = useMenu();
   const upload = useRpc(uploadRpc);
@@ -116,6 +121,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
   const [commandState, setCommandState] = useState<{ agentId: string; commands: SlashCommand[]; error: string | null } | null>(null);
   const [activeCommand, setActiveCommand] = useState(0);
   const [commandsDismissed, setCommandsDismissed] = useState(false);
+  const [leftToolbarWidth, setLeftToolbarWidth] = useState<number | undefined>(undefined);
 
   const inputRef = useRef<NativeTextInput>(null);
   const outerRef = useRef<View>(null);
@@ -214,7 +220,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
 
   const addFiles = async (files: FileHandle[]) => {
     if (agentId === null && isDraftCreationPending(drafts, draftKey)) {
-      if (files.length) toast.error("Wait for the new chat to open before adding attachments.");
+      if (files.length) toast.error(tr("Wait for the new chat to open before adding attachments."));
       return;
     }
     const accepted: { file: FileHandle; kind: ComposerAttachment["kind"]; mimeType: string; pendingId: string }[] = [];
@@ -244,7 +250,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
           }
           await mutateDraft(drafts, draftKey, (current) => ({ ...current, attachments: [...current.attachments, attachment] }));
         } catch (error) {
-          toast.error(error instanceof Error ? error.message : "Failed to upload file");
+          toast.error(error instanceof Error ? error.message : tr("Failed to upload file"));
         } finally {
           if (mounted.current) setPending((current) => current.filter((entry) => entry.id !== pendingId));
         }
@@ -261,12 +267,12 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
       const stillCurrent = draftCreationGuard(drafts, draftKey);
       const files = await pickFileHandles({ accept });
       if (agentId === null && files.length && !stillCurrent()) {
-        toast.error("The chat changed while choosing files. Add the attachment to the open thread.");
+        toast.error(tr("The chat changed while choosing files. Add the attachment to the open thread."));
         return;
       }
       await addFiles(files);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to upload file");
+      toast.error(error instanceof Error ? error.message : tr("Failed to upload file"));
     }
   };
 
@@ -278,15 +284,15 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
     // Plugins can't read the clipboard or open pickers on phones, so pasting text stands in there.
     const entries: MenuEntry[] = web
       ? [
-          { label: "Add image", icon: "Image", onSelect: () => void pick("image/*") },
-          { label: "Upload file", icon: "Paperclip", onSelect: () => void pick() },
+          { label: tr("Add image"), icon: "Image", onSelect: () => void pick("image/*") },
+          { label: tr("Upload file"), icon: "Paperclip", onSelect: () => void pick() },
         ]
-      : [{ label: "Paste text", icon: "ClipboardPaste", onSelect: () => {
+      : [{ label: tr("Paste text"), icon: "ClipboardPaste", onSelect: () => {
           if (agentId === null && isDraftCreationPending(drafts, draftKey)) return;
           pasteGuard.current = draftCreationGuard(drafts, draftKey);
           setPasting(true);
         } }];
-    menu.open({ anchor, align: "start", width: 220, title: "Add attachment", entries });
+    menu.open({ anchor, align: "start", width: 220, title: tr("Add attachment"), entries });
   };
 
   // Web: pasting images into the input attaches them.
@@ -296,7 +302,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
   useEffect(() => {
     const own = domNode(outerRef.current);
     return listenForFileDrop(own?.parentElement ?? own, {
-      label: "Drop files here",
+      label: tr("Drop files here"),
       background: colors.surface0,
       foreground: colors.foreground,
       isEnabled: () => !loadingRef.current && !!host.api && (agentId !== null || !isDraftCreationPending(drafts, draftKey)),
@@ -306,28 +312,10 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
 
   // ------------------------------------------------------------ sending
 
-  const deliver = async (message: { text: string; attachments: ComposerAttachment[] }) => {
-    const typed = message.text.trim();
-    // /learn only works where the plugin's tools are mounted (bots on this host).
-    const outgoing = (agentId && host.isLocal ? expandLearn(typed) : null) ?? (typed || "See the attached files.");
-    const messageId = newMessageId();
-    const wire = toWire(message.attachments);
-    rememberSent(messageId, outgoing, message.attachments);
-    if (agentId && host.api) {
-      // `activeTurnBehavior` is forwarded to the daemon as-is (send_agent_message_request).
-      const options = {
-        messageId,
-        activeTurnBehavior: activeTurnBehaviorFor(sendBehavior),
-        ...(wire.images.length ? { images: wire.images } : {}),
-        ...(wire.attachments.length ? { attachments: wire.attachments } : {}),
-      } as PaseoAgentSendOptions;
-      await host.api.agents.ref(agentId).send(outgoing, options);
-    } else {
-      await onStart({ text: outgoing, messageId, ...wire });
-    }
-  };
+  const deliver = (message: { text: string; attachments: ComposerAttachment[] }) =>
+    deliverOutgoing({ api: host.api, agentId, isLocal: host.isLocal, message, sendBehavior, onStart });
 
-  const errorMessage = (error: unknown) => (error instanceof Error && error.message ? error.message : FAILED_TO_SEND);
+  const errorMessage = (error: unknown) => (error instanceof Error && error.message ? error.message : tr("Failed to send message"));
 
   // composer/submit.ts: clear at once so typing can continue, put everything back on failure.
   const send = async () => {
@@ -433,7 +421,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
     setQueuePaused(draftKey, true);
     setDrain("stopped");
     try {
-      await stopAgent(host.api, agentId);
+      await stopAgent(host.api, agentId, locale);
     } catch (error) {
       toast.error(errorText(error));
     } finally {
@@ -508,7 +496,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
 
   const bottomInset = keyboardOpen ? 0 : homeIndicatorInset();
   const usage = contextUsage(agent?.lastUsage);
-  const placeholder = agentId ? (layout.compact ? "Message, /commands" : `Message ${bot.name}, or use /commands and /skills`) : `Message ${bot.name}`;
+  const placeholder = agentId ? (layout.compact ? tr("Message, /commands") : translate(locale, "Message {{name}}, or use /commands and /skills", { name: bot.name })) : translate(locale, "Message {{name}}", { name: bot.name });
   const webInputStyle = web ? ({ lineHeight: content() * 1.4, outlineStyle: "none", outlineWidth: 0 } as object) : null;
 
   return (
@@ -516,7 +504,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
       <View style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, gap: 12, flexShrink: 1 }}>
         {queue.length > 0 ? (
           <View style={{ gap: 8 }}>
-            {drain === "stopped" ? <Text style={{ color: colors.foregroundMuted, fontSize: ui(12) }}>Queue paused. Send a queued message now or send a new reply to resume.</Text> : null}
+            {drain === "stopped" ? <Text style={{ color: colors.foregroundMuted, fontSize: ui(12) }}>{tr("Queue paused. Send a queued message now or send a new reply to resume.")}</Text> : null}
             {queue.map((item) => (
               <QueuedRow key={item.id} colors={colors} item={item} onEdit={() => editQueued(item)} onSendNow={() => void sendQueuedNow(item)} />
             ))}
@@ -570,7 +558,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
             ) : null}
             <TextInput
               ref={inputRef}
-              accessibilityLabel={`Message ${bot.name}`}
+              accessibilityLabel={translate(locale, "Message {{name}}", { name: bot.name })}
               value={text}
               onChangeText={updateText}
               placeholder={placeholder}
@@ -586,8 +574,14 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
               ]}
             />
             <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", marginHorizontal: -6 }}>
-              <View style={{ minWidth: 0, flexShrink: 1, flexGrow: 1, flexDirection: "row", alignItems: "flex-end" }}>
+              <View
+                style={{ minWidth: 0, flexShrink: 1, flexGrow: 1, flexDirection: "row", alignItems: "flex-end" }}
+                onLayout={(event) => setLeftToolbarWidth(event.nativeEvent.layout.width)}
+              >
                 <AttachButton colors={colors} anchorRef={attachRef} iconSize={buttonIconSize} disabled={!host.api || creationPending} onPress={() => void openAttachMenu()} />
+                <View style={{ flexShrink: 1, minWidth: 0 }}>
+                  <ChatAgentControls colors={colors} compact={layout.compact} host={host} bot={bot} agentId={agentId} availableWidth={leftToolbarWidth} onOpenModelSettings={onOpenModelSettings} />
+                </View>
               </View>
               <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 4 }}>
                 {agentId ? (
@@ -602,7 +596,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
                 ) : null}
                 {primary === "send" ? (
                   <RoundButton
-                    label={submitAccessibilityLabel({ canPressLoading, behavior, running })}
+                    label={translate(locale, submitAccessibilityLabel({ canPressLoading, behavior, running }))}
                     background={colors.accent}
                     disabled={sendDisabled}
                     onPress={canPressLoading ? () => void stop() : defaultAction}
@@ -610,7 +604,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
                     {loading ? <ActivityIndicator size="small" color={colors.accentForeground} /> : <Icon name="ArrowUp" size={buttonIconSize} color={colors.accentForeground} />}
                   </RoundButton>
                 ) : primary === "active" && canInterrupt ? (
-                  <RoundButton label={stopping ? "Canceling agent" : "Stop agent"} background={RED_600} disabled={stopping} onPress={() => void stop()}>
+                  <RoundButton label={stopping ? tr("Canceling agent") : tr("Stop agent")} background={RED_600} disabled={stopping} onPress={() => void stop()}>
                     {stopping ? <ActivityIndicator size="small" color="#ffffff" /> : <FilledSquare size={buttonIconSize} />}
                   </RoundButton>
                 ) : null}
@@ -625,7 +619,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
           onClose={() => setPasting(false)}
           onAttach={(pasted, title) => {
             if (agentId === null && (!pasteGuard.current?.() || isDraftCreationPending(drafts, draftKey))) {
-              toast.error("The chat changed while adding text. Add the attachment to the open thread.");
+              toast.error(tr("The chat changed while adding text. Add the attachment to the open thread."));
               return;
             }
             updateAttachments((current) => [...current, { kind: "text", id: newAttachmentId(), name: title, size: pasted.length, text: pasted }]);
@@ -639,12 +633,13 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
 
 /** Paseo's "Add attachment" trigger: 28 round, Plus muted, foreground and surface2 on hover. */
 function AttachButton({ colors, anchorRef, iconSize, disabled, onPress }: { colors: Colors; anchorRef: RefObject<View | null>; iconSize: number; disabled: boolean; onPress(): void }) {
+  const tr = useT();
   const { hovered, hoverProps } = useHover();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="Add attachment"
-      {...tooltip("Add attachment")}
+      accessibilityLabel={tr("Add attachment")}
+      {...tooltip(tr("Add attachment"))}
       disabled={disabled}
       onPress={onPress}
       {...hoverProps}
@@ -681,6 +676,7 @@ function FilledSquare({ size }: { size: number }) {
 
 /** Paseo's queued message row: text over two lines, a pencil to edit and an accent arrow to send now. */
 function QueuedRow({ colors, item, onEdit, onSendNow }: { colors: Colors; item: QueuedMessage; onEdit(): void; onSendNow(): void }) {
+  const tr = useT();
   const label = item.text || item.attachments.map((attachment) => attachment.name).join(", ");
   return (
     <View
@@ -703,8 +699,8 @@ function QueuedRow({ colors, item, onEdit, onSendNow }: { colors: Colors; item: 
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Edit queued message"
-          {...tooltip("Edit")}
+          accessibilityLabel={tr("Edit queued message")}
+          {...tooltip(tr("Edit"))}
           onPress={onEdit}
           style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface2 }}
         >
@@ -712,8 +708,8 @@ function QueuedRow({ colors, item, onEdit, onSendNow }: { colors: Colors; item: 
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Send queued message now"
-          {...tooltip("Send now")}
+          accessibilityLabel={tr("Send queued message now")}
+          {...tooltip(tr("Send now"))}
           onPress={onSendNow}
           style={{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.accent }}
         >
@@ -726,19 +722,21 @@ function QueuedRow({ colors, item, onEdit, onSendNow }: { colors: Colors; item: 
 
 /** Phones have no file picker or clipboard access for plugins, so "Paste text" attaches pasted text there. */
 function PasteTextSheet({ colors, onClose, onAttach }: { colors: Colors; onClose(): void; onAttach(text: string, title: string): void }) {
+  const tr = useT();
+  const { locale } = useI18n();
   const [text, setText] = useState("");
   const tokens = nativeTokens(colors);
   return (
-    <Modal title="Paste text" open onOpenChange={(open) => !open && onClose()}>
+    <Modal title={tr("Paste text")} open onOpenChange={(open) => !open && onClose()}>
       <Modal.Content>
         <SettingsCard>
-          <SettingsRow label="Text" hint="Pasted notes, an email, a log… sent alongside your message. Images and files can be attached from Paseo on desktop or the web.">
+          <SettingsRow label={tr("Text")} hint={tr("Pasted notes, an email, a log… sent alongside your message. Images and files can be attached from Paseo on desktop or the web.")}>
             <TextInput
-              accessibilityLabel="Text to attach"
+              accessibilityLabel={tr("Text to attach")}
               value={text}
               onChangeText={setText}
               multiline
-              placeholder="Paste here"
+              placeholder={tr("Paste here")}
               placeholderTextColor={placeholderColor(colors)}
               style={{
                 width: "100%",
@@ -754,7 +752,7 @@ function PasteTextSheet({ colors, onClose, onAttach }: { colors: Colors; onClose
               }}
             />
           </SettingsRow>
-          <SettingsAction label="Attach it to the message" actionLabel="Attach" disabled={!text.trim()} onPress={() => onAttach(text, `Pasted text (${text.trim().split(/\s+/).length} words)`)} />
+          <SettingsAction label={tr("Attach it to the message")} actionLabel={tr("Attach")} disabled={!text.trim()} onPress={() => onAttach(text, translate(locale, "Pasted text ({{count}} words)", { count: text.trim().split(/\s+/).length }))} />
         </SettingsCard>
       </Modal.Content>
     </Modal>

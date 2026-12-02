@@ -1,11 +1,9 @@
 import { z } from "zod";
-import { parseManifestYaml } from "./fleet-yaml";
-import type { AlertInput, ProbeSample } from "./incident";
+import { parseManifestYaml } from "../../shared/fleet-yaml";
+import type { AlertInput, ProbeSample } from "../../shared/incident";
 
-// The job catalog says what should run where and how often. The watchdog reads
-// it next to the last success each job reported, and turns the difference into
-// findings a coordinator can ingest as alerts. It never guesses an interval:
-// a job without one is "unverifiable", not healthy.
+// 仅供测试的 job catalog 规格：检测逻辑尚未接入 fleet 生产链路。
+// 不要从 client/、server/ 或 shared/ 的生产代码 import 本文件。
 
 export const JOB_INTERVAL_UNITS = ["s", "m", "h", "d"] as const;
 

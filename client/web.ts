@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import { translate } from "./i18n";
 
 // Web-only DOM helpers for the composer and avatars: file picking, clipboard images, drag and
 // drop, picture scaling, textarea measuring and focus. Pickers are no-ops off the web.
@@ -293,7 +294,7 @@ export function pickFileHandles(options: { accept?: string; multiple?: boolean }
 }
 
 /** A picture as a small square WebP data URL: its centre, scaled down to `size` pixels (avatars). */
-export async function squareImage(source: string, size: number): Promise<string> {
+export async function squareImage(source: string, size: number, locale = "en"): Promise<string> {
   const image = document.createElement("img");
   image.src = source;
   await image.decode();
@@ -302,7 +303,7 @@ export async function squareImage(source: string, size: number): Promise<string>
   canvas.width = size;
   canvas.height = size;
   const context = canvas.getContext("2d");
-  if (!side || !context) throw new Error("That picture couldn't be read.");
+  if (!side || !context) throw new Error(translate(locale, "That picture couldn't be read."));
   context.imageSmoothingQuality = "high";
   context.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, size, size);
   return canvas.toDataURL("image/webp", 0.85);

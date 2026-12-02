@@ -211,9 +211,8 @@ export const BotListUiSchema = z.object({
   showArchived: z.boolean().default(false),
   /** The open team tab: a team id, or OTHER_BOTS_TAB. Null opens the first. */
   tab: z.string().nullable().default(null),
-  /** Desktop column widths, like Paseo's resizable sidebar (default 320) and explorer (default 320). */
+  /** 桌面列表列宽，与 Paseo 可拖动侧边栏一致（默认 320）。 */
   listWidth: z.number().default(320),
-  panelWidth: z.number().default(320),
 });
 export type BotListUi = z.infer<typeof BotListUiSchema>;
 

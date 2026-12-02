@@ -90,7 +90,7 @@ export const FleetManifestSchema = z.object({
 }).strict();
 export type FleetManifest = z.infer<typeof FleetManifestSchema>;
 
-/** A receipt: the real id a daemon gave a logical resource, and what it was asked to be. */
+/** A receipt: the real id a daemon gave a logical resource. It carries identity, not a desired snapshot. */
 export const FleetBindingSchema = z.object({
   manifestRevision: z.string().max(200),
   projectKey: Key,
@@ -102,7 +102,8 @@ export const FleetBindingSchema = z.object({
   key: z.string().max(200),
   resourceId: z.string().min(1).max(400),
   path: z.string().max(4_096).nullable(),
-  fingerprint: z.string().max(128),
+  /** 旧版回执里保存的期望摘要；新回执不再写入，仅保留读取兼容。 */
+  fingerprint: z.string().max(128).optional(),
   verifiedAt: z.string(),
 }).strict();
 export type FleetBinding = z.infer<typeof FleetBindingSchema>;
@@ -247,29 +248,6 @@ export function address(projectKey: string, environment: string, serverId?: stri
 /** A workspace's directory: its own `path`, else the instance's root. */
 export function workspacePath(instance: FleetInstance, workspace: FleetWorkspace): string {
   return (workspace.path ?? instance.rootPath).replace(/\/+$/, "") || "/";
-}
-
-/** What a resource must look like, for detecting drift without comparing names. */
-export function fingerprint(value: unknown): string {
-  const stable = (input: unknown): unknown => {
-    if (Array.isArray(input)) return input.map(stable);
-    if (input && typeof input === "object") {
-      return Object.fromEntries(Object.entries(input as Record<string, unknown>).sort(([left], [right]) => left.localeCompare(right)).map(([key, entry]) => [key, stable(entry)]));
-    }
-    return input;
-  };
-  // A digest, not the shape itself: a schedule's prompt is arbitrary text, and
-  // a receipt holding the whole body would stop fitting its own schema.
-  const text = JSON.stringify(stable(value));
-  let first = 0x811c9dc5;
-  let second = 0x01000193;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    first = Math.imul(first ^ code, 0x01000193) >>> 0;
-    second = Math.imul((second + code) >>> 0, 0x85ebca6b) >>> 0;
-    second = (second ^ (second >>> 13)) >>> 0;
-  }
-  return `fp:${first.toString(16).padStart(8, "0")}${second.toString(16).padStart(8, "0")}`;
 }
 
 /** Projects in dependency order (dependencies first); throws on a cycle. */

@@ -3,6 +3,7 @@ import { copyText, SettingsAction, SettingsCard, SettingsInput, SettingsRow, Set
 import { useEffect, useRef, useState } from "react";
 import { mcpOAuthCancelRpc, mcpOAuthDisconnectRpc, mcpOAuthFinishRpc, mcpOAuthStartRpc, mcpOAuthStatusRpc, type McpOAuthStatus } from "../../shared/mcp-oauth";
 import { errorText } from "../native";
+import { useT } from "../i18n";
 
 interface McpOAuthProps {
   serverId: string;
@@ -13,6 +14,7 @@ interface McpOAuthProps {
 
 /** Credentials and authorization codes stay in this mounted form, never in bot settings. */
 export function McpOAuth({ serverId, onConnected, onDisconnected }: McpOAuthProps) {
+  const tr = useT();
   const getStatus = useRpc(mcpOAuthStatusRpc);
   const start = useRpc(mcpOAuthStartRpc);
   const finish = useRpc(mcpOAuthFinishRpc);
@@ -126,30 +128,30 @@ export function McpOAuth({ serverId, onConnected, onDisconnected }: McpOAuthProp
   const disabled = !!busy || loading;
   const login = status?.login;
 
-  return <SettingsSection title="OAuth" info="Sign in through your browser. Credentials are stored on this Paseo host, separate from bot settings and exports. Reopen existing OAuth chats after reconnecting. If you change a server from header authentication to OAuth, start a new chat.">
+  return <SettingsSection title={tr("OAuth")} info={tr("Sign in through your browser. Credentials are stored on this Paseo host, separate from bot settings and exports. Reopen existing OAuth chats after reconnecting. If you change a server from header authentication to OAuth, start a new chat.")}>
     <SettingsCard>
-      {loading ? <SettingsRow label="Checking sign-in…" /> : null}
-      {status ? <SettingsRow label="Account" hint={login ? "Waiting for browser approval" : status.connected ? "Connected" : "Not connected"} /> : null}
-      {error || statusError || status?.error ? <SettingsRow label="Sign-in problem" error={error ?? statusError ?? status?.error} /> : null}
-      {!status && !loading ? <SettingsAction label="Check sign-in status" actionLabel="Retry" disabled={!!busy} onPress={() => void refresh()} /> : null}
+      {loading ? <SettingsRow label={tr("Checking sign-in…")} /> : null}
+      {status ? <SettingsRow label={tr("Account")} hint={login ? tr("Waiting for browser approval") : status.connected ? tr("Connected") : tr("Not connected")} /> : null}
+      {error || statusError || status?.error ? <SettingsRow label={tr("Sign-in problem")} error={error ?? statusError ?? status?.error} /> : null}
+      {!status && !loading ? <SettingsAction label={tr("Check sign-in status")} actionLabel={tr("Retry")} disabled={!!busy} onPress={() => void refresh()} /> : null}
       {login ? <>
-        <SettingsRow label="Complete sign-in in your browser" hint={`This sign-in expires at ${new Date(login.expiresAt).toLocaleTimeString()}.`} />
-        <SettingsAction label="Continue sign-in" actionLabel="Open browser" disabled={disabled} onPress={() => { setError(null); void openExternalUrl(login.url).catch((caught) => setError(errorText(caught))); }} />
-        <SettingsAction label="Cancel sign-in" actionLabel={busy === "cancel" ? "Canceling…" : "Cancel"} disabled={disabled} onPress={() => void perform("cancel", () => cancel({ serverId }), () => { setCallbackUrl(""); setFormRevision((value) => value + 1); })} />
-        <SettingsAction label="Signing in from another device?" hint="Use this if the browser cannot reach the callback on your Paseo host." actionLabel={manual ? "Hide" : "Show"} disabled={disabled} onPress={() => setManual((value) => !value)} />
+        <SettingsRow label={tr("Complete sign-in in your browser")} hint={tr("This sign-in expires at {{time}}.", { time: new Date(login.expiresAt).toLocaleTimeString() })} />
+        <SettingsAction label={tr("Continue sign-in")} actionLabel={tr("Open browser")} disabled={disabled} onPress={() => { setError(null); void openExternalUrl(login.url).catch((caught) => setError(errorText(caught))); }} />
+        <SettingsAction label={tr("Cancel sign-in")} actionLabel={busy === "cancel" ? tr("Canceling…") : tr("Cancel")} disabled={disabled} onPress={() => void perform("cancel", () => cancel({ serverId }), () => { setCallbackUrl(""); setFormRevision((value) => value + 1); })} />
+        <SettingsAction label={tr("Signing in from another device?")} hint={tr("Use this if the browser cannot reach the callback on your Paseo host.")} actionLabel={manual ? tr("Hide") : tr("Show")} disabled={disabled} onPress={() => setManual((value) => !value)} />
         {manual ? <>
-          <SettingsRow label="Copy the full callback URL" hint="After approving access, your browser may show an unreachable local page. Copy its entire address, including every query parameter, and paste it below. A code by itself cannot complete sign-in." />
-          <SettingsInput key={`callback-${formRevision}`} label="Callback URL" initialValue={callbackUrl} placeholder="http://127.0.0.1:…/callback?code=…&state=…" disabled={disabled} onChangeText={setCallbackUrl} />
-          <SettingsAction label="Finish sign-in" actionLabel={busy === "finish" ? "Finishing…" : "Finish"} disabled={disabled || !callbackUrl.trim()} onPress={() => void perform("finish", () => finish({ serverId, callbackUrl: callbackUrl.trim() }), () => { setCallbackUrl(""); setFormRevision((value) => value + 1); })} />
+          <SettingsRow label={tr("Copy the full callback URL")} hint={tr("After approving access, your browser may show an unreachable local page. Copy its entire address, including every query parameter, and paste it below. A code by itself cannot complete sign-in.")} />
+          <SettingsInput key={`callback-${formRevision}`} label={tr("Callback URL")} initialValue={callbackUrl} placeholder="http://127.0.0.1:…/callback?code=…&state=…" disabled={disabled} onChangeText={setCallbackUrl} />
+          <SettingsAction label={tr("Finish sign-in")} actionLabel={busy === "finish" ? tr("Finishing…") : tr("Finish")} disabled={disabled || !callbackUrl.trim()} onPress={() => void perform("finish", () => finish({ serverId, callbackUrl: callbackUrl.trim() }), () => { setCallbackUrl(""); setFormRevision((value) => value + 1); })} />
         </> : null}
       </> : <>
-        <SettingsAction label={status?.connected ? "Reconnect account" : "Connect account"} actionLabel={busy === "start" ? "Opening…" : status?.connected ? "Reconnect" : "Connect"} disabled={disabled || !status} onPress={begin} />
-        {status?.connected || status?.clientId ? <SettingsAction label="Disconnect account" hint="Removes this server's saved credentials from the host." actionLabel={busy === "disconnect" ? "Disconnecting…" : "Disconnect"} disabled={disabled} onPress={() => void perform("disconnect", () => disconnect({ serverId }), () => { callbacks.current.onDisconnected(); setClientId(undefined); setClientSecret(""); setFormRevision((value) => value + 1); })} /> : null}
-        <SettingsAction label="Client registration" hint="Most servers register automatically. Configure a client only if the server requires one." actionLabel={advanced ? "Hide" : "Configure"} disabled={disabled || !status} onPress={() => setAdvanced((value) => !value)} />
+        <SettingsAction label={status?.connected ? tr("Reconnect account") : tr("Connect account")} actionLabel={busy === "start" ? tr("Opening…") : status?.connected ? tr("Reconnect") : tr("Connect")} disabled={disabled || !status} onPress={begin} />
+        {status?.connected || status?.clientId ? <SettingsAction label={tr("Disconnect account")} hint={tr("Removes this server's saved credentials from the host.")} actionLabel={busy === "disconnect" ? tr("Disconnecting…") : tr("Disconnect")} disabled={disabled} onPress={() => void perform("disconnect", () => disconnect({ serverId }), () => { callbacks.current.onDisconnected(); setClientId(undefined); setClientSecret(""); setFormRevision((value) => value + 1); })} /> : null}
+        <SettingsAction label={tr("Client registration")} hint={tr("Most servers register automatically. Configure a client only if the server requires one.")} actionLabel={advanced ? tr("Hide") : tr("Configure")} disabled={disabled || !status} onPress={() => setAdvanced((value) => !value)} />
         {advanced ? <>
-          <SettingsInput key={`client-${status?.clientId ?? ""}`} label="Client ID" initialValue={clientId ?? status?.clientId ?? ""} placeholder="Automatic registration" hint="Leave empty for discovery and automatic registration. An HTTPS URL can identify client metadata." disabled={disabled} onChangeText={setClientId} />
-          <SettingsInput key={`secret-${formRevision}`} label="Client secret" initialValue="" secureTextEntry placeholder={status?.hasClientSecret ? "Saved on host" : "Optional"} hint={status?.hasClientSecret ? "Leave blank to keep the saved secret for the same client ID." : "Only needed for a confidential client. Sent directly to the host when connecting."} disabled={disabled} onChangeText={setClientSecret} />
-          <SettingsAction label="Redirect URI" hint={status?.redirectUrl || "Loading…"} actionLabel="Copy" disabled={disabled || !status?.redirectUrl} onPress={() => void copyText(status!.redirectUrl).catch((caught) => setError(errorText(caught)))} />
+          <SettingsInput key={`client-${status?.clientId ?? ""}`} label={tr("Client ID")} initialValue={clientId ?? status?.clientId ?? ""} placeholder={tr("Automatic registration")} hint={tr("Leave empty for discovery and automatic registration. An HTTPS URL can identify client metadata.")} disabled={disabled} onChangeText={setClientId} />
+          <SettingsInput key={`secret-${formRevision}`} label={tr("Client secret")} initialValue="" secureTextEntry placeholder={status?.hasClientSecret ? tr("Saved on host") : tr("Optional")} hint={status?.hasClientSecret ? tr("Leave blank to keep the saved secret for the same client ID.") : tr("Only needed for a confidential client. Sent directly to the host when connecting.")} disabled={disabled} onChangeText={setClientSecret} />
+          <SettingsAction label={tr("Redirect URI")} hint={status?.redirectUrl || tr("Loading…")} actionLabel={tr("Copy")} disabled={disabled || !status?.redirectUrl} onPress={() => void copyText(status!.redirectUrl).catch((caught) => setError(errorText(caught)))} />
         </> : null}
       </>}
     </SettingsCard>

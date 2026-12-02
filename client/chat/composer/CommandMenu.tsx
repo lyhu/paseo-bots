@@ -2,6 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import { nativeTokens } from "../../native";
+import { useT } from "../../i18n";
 import { ui } from "../../typography";
 import type { SlashCommand } from "./logic";
 
@@ -29,8 +30,9 @@ export function CommandMenu({
   onHover(index: number): void;
   onSelect(command: SlashCommand): void;
 }) {
+  const tr = useT();
   const tokens = nativeTokens(colors);
-  const empty = loading ? "Loading..." : error ?? "No results found.";
+  const empty = loading ? tr("Loading...") : error ?? tr("No results found.");
   return (
     <View
       accessibilityRole="menu"

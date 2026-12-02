@@ -8,6 +8,7 @@ import { EMPTY_LIBRARY, type Bot, type BotMcpServer, type BotSettingsValues, typ
 import { addMcpServers, forgetItem, newMcpServerId, renameGrants, setBotUses, updateMcpServer, updateSkill, upsertSkills, type LibraryKind } from "../../shared/library";
 import { appsConnectRpc, skillDeleteRpc } from "../../shared/rpc";
 import type { LibraryTarget } from "../navigation";
+import { translate, useI18n, useT } from "../i18n";
 import { errorText, nativeTokens } from "../native";
 import { SlideOver } from "../ui/Columns";
 import { useMenu } from "../ui/Menu";
@@ -52,6 +53,8 @@ interface LibraryViewProps {
  */
 export function LibraryView({ colors, layout, values, commit, target, onTarget: setTarget, onBack, bottomInset, hostNavigation = false }: LibraryViewProps) {
   const compact = layout.compact;
+  const tr = useT();
+  const { locale } = useI18n();
   const toast = useToast();
   const menu = useMenu();
   const queryClient = useQueryClient();
@@ -74,7 +77,7 @@ export function LibraryView({ colors, layout, values, commit, target, onTarget: 
     const account = appAccounts.data?.accounts.find((entry) => entry.slug === pending.slug && entry.status === "connected" && !pending.known.includes(entry.id));
     if (account) {
       const name = appCatalog.data?.apps.find((app) => app.slug === pending.slug)?.name ?? pending.slug;
-      toast.show(`Connected ${name}`, { variant: "success" });
+      toast.show(translate(locale, "Connected {{name}}", { name }), { variant: "success" });
       setPending(null);
       setTarget({ kind: "app", id: pending.slug });
       void invalidateApps();
@@ -101,10 +104,15 @@ export function LibraryView({ colors, layout, values, commit, target, onTarget: 
     if (!(await save((current) => ({ library: upsertSkills(current, skills) })))) return;
     for (const skill of skills) void queryClient.invalidateQueries({ queryKey: skillQueryKey(skill.id) });
     const unreviewed = skills.filter((skill) => !skill.reviewedSha).length;
-    toast.show(
-      `${skills.length === 1 ? `Added ${skills[0]!.id}` : `Added ${skills.length} skills`}${unreviewed ? `. Review ${unreviewed === 1 ? "it" : "them"} before bots use ${unreviewed === 1 ? "it" : "them"}.` : ""}`,
-      { variant: "success" },
-    );
+    const added = skills.length === 1
+      ? translate(locale, "Added {{id}}", { id: skills[0]!.id })
+      : translate(locale, "Added {{count}} skills", { count: skills.length });
+    const review = unreviewed
+      ? unreviewed === 1
+        ? translate(locale, ". Review it before bots use it.")
+        : translate(locale, ". Review them before bots use them.")
+      : "";
+    toast.show(`${added}${review}`, { variant: "success" });
     setTarget({ kind: "skill", id: skills[0]!.id });
   };
 
@@ -142,7 +150,7 @@ export function LibraryView({ colors, layout, values, commit, target, onTarget: 
       await openExternalUrl(url);
     } catch (error) {
       setPending(null);
-      toast.error(`Couldn't start the sign-in: ${errorText(error)}`);
+      toast.error(translate(locale, "Couldn't start the sign-in: {{error}}", { error: errorText(error) }));
     }
   };
 
@@ -158,7 +166,7 @@ export function LibraryView({ colors, layout, values, commit, target, onTarget: 
     try {
       await deleteSkillFiles({ id });
     } catch (error) {
-      toast.error(`Couldn't delete the files: ${errorText(error)}`);
+      toast.error(translate(locale, "Couldn't delete the files: {{error}}", { error: errorText(error) }));
       return;
     }
     if (await save((current, currentBots) => ({ library: { ...current, skills: current.skills.filter((skill) => skill.id !== id) }, bots: forgetItem(currentBots, "skill", id) }))) {
@@ -177,10 +185,10 @@ export function LibraryView({ colors, layout, values, commit, target, onTarget: 
       anchor,
       align: "end",
       width: 220,
-      title: "Add skill",
+      title: tr("Add skill"),
       entries: [
-        { label: "Import skills", icon: "Download", onSelect: () => setSheet({ kind: "import-skills" }) },
-        { label: "New skill", icon: "FilePlus", onSelect: () => setSheet({ kind: "new-skill" }) },
+        { label: tr("Import skills"), icon: "Download", onSelect: () => setSheet({ kind: "import-skills" }) },
+        { label: tr("New skill"), icon: "FilePlus", onSelect: () => setSheet({ kind: "new-skill" }) },
       ],
     });
 
@@ -189,10 +197,10 @@ export function LibraryView({ colors, layout, values, commit, target, onTarget: 
       anchor,
       align: "end",
       width: 220,
-      title: "Add MCP server",
+      title: tr("Add MCP server"),
       entries: [
-        { label: "New server", icon: "Plus", onSelect: () => setSheet({ kind: "new-server", initial: BLANK_SERVER }) },
-        { label: "Import config", icon: "Import", onSelect: () => setSheet({ kind: "paste-servers" }) },
+        { label: tr("New server"), icon: "Plus", onSelect: () => setSheet({ kind: "new-server", initial: BLANK_SERVER }) },
+        { label: tr("Import config"), icon: "Import", onSelect: () => setSheet({ kind: "paste-servers" }) },
       ],
     });
 
@@ -210,7 +218,7 @@ export function LibraryView({ colors, layout, values, commit, target, onTarget: 
     shown?.kind === "app" && appAccountsFor.length
       ? (appCatalog.data?.apps.find((entry) => entry.slug === shown.id) ?? { slug: shown.id, name: shown.id, description: "", logo: null, domain: null, noAuth: false })
       : undefined;
-  const pageTitle = skill ? skill.id : server ? server.name : app ? app.name : shown?.kind === "apps" ? "Connected apps" : "";
+  const pageTitle = skill ? skill.id : server ? server.name : app ? app.name : shown?.kind === "apps" ? tr("Connected apps") : "";
   const showTitle = !compact;
 
   const page = skill ? (
@@ -283,7 +291,7 @@ export function LibraryView({ colors, layout, values, commit, target, onTarget: 
         // Phones stack a page over the list, so a swipe or Back returns to it.
         <View style={{ flex: 1 }}>
           <View style={{ flex: 1, backgroundColor: nativeTokens(colors).surfaceSidebar }}>
-            <BackBar colors={colors} title="Skills & Tools" backLabel="Back to bots" onBack={onBack} />
+            <BackBar colors={colors} title={tr("Skills & Tools")} backLabel={tr("Back to bots")} onBack={onBack} />
             {list}
           </View>
           {shown ? (

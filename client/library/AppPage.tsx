@@ -8,6 +8,7 @@ import type { Bot } from "../../shared/bot";
 import { appsDisconnectRpc, appsRenameRpc } from "../../shared/rpc";
 import { RenameDialog } from "../BotDialogs";
 import { confirmDialog, errorText } from "../native";
+import { translate, useI18n, useT } from "../i18n";
 import { Button } from "../panel/controls";
 import { useAppsInvalidate } from "./apps";
 import { BotsCard, PageTitle } from "./parts";
@@ -38,13 +39,15 @@ export function AppPage({ colors, app, accounts, bots, showTitle, onToggleBot, o
   const rename = useRpc(appsRenameRpc);
   const invalidate = useAppsInvalidate();
   const toast = useToast();
+  const tr = useT();
+  const { locale } = useI18n();
   const [naming, setNaming] = useState<AppAccount | "new" | null>(null);
 
   const remove = async (account: AppAccount) => {
     const confirmed = await confirmDialog({
-      title: `Disconnect ${app.name}?`,
-      message: "Bots can't use it until it's connected again. Composio revokes the sign-in.",
-      confirmLabel: "Disconnect",
+      title: translate(locale, "Disconnect {{name}}?", { name: app.name }),
+      message: tr("Bots can't use it until it's connected again. Composio revokes the sign-in."),
+      confirmLabel: tr("Disconnect"),
       destructive: true,
     });
     if (!confirmed) return;
@@ -53,34 +56,34 @@ export function AppPage({ colors, app, accounts, bots, showTitle, onToggleBot, o
       await invalidate();
       if (accounts.length === 1) onDisconnected();
     } catch (error) {
-      toast.error(`Couldn't disconnect: ${errorText(error)}`);
+      toast.error(translate(locale, "Couldn't disconnect: {{error}}", { error: errorText(error) }));
     }
   };
 
   return (
     <>
       {showTitle ? <PageTitle colors={colors} title={app.name} /> : null}
-      <SettingsSection title="Accounts" info="The sign-ins Composio keeps for this app on this host. Name them to tell them apart; bots pick an account by its name.">
+      <SettingsSection title={tr("Accounts")} info={tr("The sign-ins Composio keeps for this app on this host. Name them to tell them apart; bots pick an account by its name.")}>
         <SettingsCard>
           {accounts.map((account) => (
-            <SettingsRow key={account.id} label={accountLabel(account, app.name)} hint={[account.alias ? account.name : null, STATUS_TEXT[account.status]].filter(Boolean).join(" · ")}>
+            <SettingsRow key={account.id} label={accountLabel(account, app.name)} hint={[account.alias ? account.name : null, translate(locale, STATUS_TEXT[account.status])].filter(Boolean).join(" · ")}>
               <View style={{ flexDirection: "row", gap: 4 }}>
-                <Button colors={colors} variant="ghost" size="xs" label="Rename" onPress={() => setNaming(account)} />
-                <Button colors={colors} variant="ghost" size="xs" label="Disconnect" onPress={() => void remove(account)} />
+                <Button colors={colors} variant="ghost" size="xs" label={tr("Rename")} onPress={() => setNaming(account)} />
+                <Button colors={colors} variant="ghost" size="xs" label={tr("Disconnect")} onPress={() => void remove(account)} />
               </View>
             </SettingsRow>
           ))}
-          <SettingsAction label="Add another account" hint="Sign in with a second account, like a work and a personal one" actionLabel="Connect" onPress={() => setNaming("new")} />
+          <SettingsAction label={tr("Add another account")} hint={tr("Sign in with a second account, like a work and a personal one")} actionLabel={tr("Connect")} onPress={() => setNaming("new")} />
         </SettingsCard>
       </SettingsSection>
       <BotsCard colors={colors} bots={bots} noun="app" uses={(bot) => bot.apps.includes(app.slug)} onToggle={onToggleBot} />
       {naming ? (
         <RenameDialog
           colors={colors}
-          title={naming === "new" ? `Add another ${app.name} account` : "Name this account"}
+          title={naming === "new" ? translate(locale, "Add another {{name}} account", { name: app.name }) : tr("Name this account")}
           initialValue={naming === "new" ? "" : (naming.alias ?? "")}
-          placeholder="work"
-          submitLabel={naming === "new" ? "Continue" : "Save"}
+          placeholder={tr("work")}
+          submitLabel={naming === "new" ? tr("Continue") : tr("Save")}
           onClose={() => setNaming(null)}
           onSubmit={async (alias) => {
             if (naming === "new") await onConnect(alias);

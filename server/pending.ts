@@ -1,12 +1,15 @@
 import type { Bot } from "../shared/bot";
 import { BOT_LABEL } from "../shared/bot";
-import { pendingItems, type PendingItem, type PendingPermissionInput } from "../shared/pending";
+import { pendingItems, type PendingCoverage, type PendingItem, type PendingPermissionInput } from "../shared/pending";
+import type { Task } from "../shared/tasks";
 import type { BotsHost } from "./host";
 import { interactions } from "./interactions";
 import type { PaseoApi } from "./paseo";
 import { listPendingProposals } from "./proposals";
+import { taskStore, tasksEnabled } from "./tasks";
 
-// 只读聚合：宿主 pending permission、插件 pending proposal、等待回答的 interaction。
+// 只读聚合：宿主 pending permission、插件 pending proposal、等待回答的 interaction，
+// 以及任务编排里需要关注的任务和等待回答的 Gate。
 // 每一类单独容错，某一类读取失败时只把它的 coverage 标成 false，不拖垮整个列表。
 
 const PAGE = 100;
@@ -14,7 +17,7 @@ type AgentListPage = Awaited<ReturnType<PaseoApi["agents"]["list"]>>;
 
 export interface PendingWork {
   generatedAt: string;
-  coverage: { permissions: boolean; proposals: boolean; interactions: boolean };
+  coverage: PendingCoverage;
   remoteSkipped: number;
   items: PendingItem[];
 }
@@ -96,14 +99,32 @@ export async function listPendingWork(host: BotsHost, botId?: string): Promise<P
     console.error("paseo-bots: could not read pending interactive cards", error);
   }
 
-  // Proposals and cards whose bot was deleted have nowhere to go: opening one
-  // would target a chat the sidebar no longer shows, so they are left out.
+  // 任务编排关闭时这里就是完整的空集合，和 tasks.list 的行为保持一致。
+  let tasksOk = true;
+  let tasks: Task[] = [];
+  try {
+    tasks = tasksEnabled() ? await taskStore().list() : [];
+  } catch (error) {
+    tasksOk = false;
+    console.error("paseo-bots: could not read pending tasks and gates", error);
+  }
+
+  // 已删除 Bot 的待处理事项没有可回的聊天，统一在 shared 策略里剔除；
+  // 这里只提供当前安装的 Bot 集合与可选单 Bot 过滤。
   const known = new Set(bots.map((bot) => bot.id));
-  const keep = <T extends { botId: string }>(records: readonly T[]): T[] => records.filter((record) => known.has(record.botId) && (!botId || record.botId === botId));
   return {
     generatedAt,
-    coverage: { permissions: permissions.ok, proposals: proposalsOk, interactions: interactionsOk },
+    coverage: {
+      permissions: permissions.ok,
+      proposals: proposalsOk,
+      interactions: interactionsOk,
+      tasks: tasksOk,
+      gates: tasksOk,
+    },
     remoteSkipped,
-    items: pendingItems({ permissions: permissions.items, proposals: keep(proposals), interactions: keep(cards) }),
+    items: pendingItems(
+      { permissions: permissions.items, proposals, interactions: cards, tasks },
+      { knownBots: known, botId },
+    ),
   };
 }
