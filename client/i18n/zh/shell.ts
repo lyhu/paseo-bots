@@ -112,7 +112,6 @@ export const shell: Record<string, string> = {
   // RenameDialog
   "Name is required": "名称不能为空",
   "Saving...": "保存中...",
-  Rename: "重命名",
 
   // ExportDialog
   "Export {{name}}": "导出 {{name}}",

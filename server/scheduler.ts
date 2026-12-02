@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { PaseoApi } from "./paseo";
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { foldText } from "../shared/activity";
-import { type Bot, type Routine } from "../shared/bot";
+import { isBotActive, isBotLocal, type Bot, type Routine } from "../shared/bot";
 import { ROUTINE_LABEL } from "../shared/chat";
 import { inspectBotChat } from "./chat-inspection";
 import { ROUTINE_RUN_CARD, RoutineRecordSchema, type RoutineRecord, type RoutineRun, type RoutineRunCard, type RoutineRunDelivery } from "../shared/rpc";
@@ -315,7 +315,7 @@ export class RoutineScheduler {
     const waiting = (record: RoutineRecord | undefined) => [...(record?.runs ?? [])].reverse().find((entry) => entry.agentId === agentId && entry.status === "running");
     // Later turns in a run's chat are just chatting; only the run's own turn counts.
     if (!waiting((await this.status()).routines[routineId])) return;
-    const routine = (await this.host.bots()).flatMap((bot) => bot.archived ? [] : bot.routines).find((entry) => entry.id === routineId);
+    const routine = (await this.host.bots()).flatMap((bot) => isBotActive(bot) ? bot.routines : []).find((entry) => entry.id === routineId);
     let run: RoutineRun | null;
     try {
       run = await this.update((records) => {
@@ -376,7 +376,7 @@ export class RoutineScheduler {
   private async find(botId: string, routineId: string, needsPrompt = true): Promise<{ bot: Bot; routine: Routine }> {
     const bot = await this.host.bot(botId);
     const routine = bot?.routines.find((entry) => entry.id === routineId);
-    if (!bot || bot.archived || !routine) throw new Error("Routine not found.");
+    if (!isBotActive(bot) || !routine) throw new Error("Routine not found.");
     if (needsPrompt && !routine.prompt.trim()) throw new Error("Give this routine instructions before running it.");
     return { bot, routine };
   }
@@ -442,7 +442,7 @@ export class RoutineScheduler {
       try {
         if (!this.paseo) throw new Error(this.host.bootstrapError ?? "Paseo is still connecting. Try again shortly.");
         if (bot.hostId) throw new Error("Routines run on the host that stores the bot; this bot runs on another host.");
-        if (bot.archived || !routine.prompt.trim()) throw new Error("This routine cannot run: its bot is archived or its prompt is empty.");
+        if (!isBotActive(bot) || !routine.prompt.trim()) throw new Error("This routine cannot run: its bot is archived or its prompt is empty.");
         const limit = trigger === "webhook" ? WEBHOOK_UNFINISHED : 1;
         let busy = 0;
         for (const entry of record.runs) {
@@ -573,7 +573,7 @@ export class RoutineScheduler {
    */
   private async replayDeliveries(force = false): Promise<void> {
     if (this.stopped || !this.paseo) return;
-    const routines = new Map((await this.host.bots()).flatMap((bot) => bot.archived || bot.hostId ? [] : bot.routines).map((routine) => [routine.id, routine] as const));
+    const routines = new Map((await this.host.bots()).flatMap((bot) => isBotLocal(bot) ? bot.routines : []).map((routine) => [routine.id, routine] as const));
     const { routines: records } = await this.status();
     const now = Date.now();
     for (const [routineId, record] of Object.entries(records)) {
@@ -597,7 +597,7 @@ export class RoutineScheduler {
       const { routines } = await this.status();
       const now = new Date();
       for (const bot of values.bots) {
-        if (bot.archived || bot.hostId) continue;
+        if (!isBotLocal(bot)) continue;
         for (const routine of bot.routines) {
           if (this.stopped) return;
           const decision = decide(routine, routines[routine.id]?.lastRunAt ?? null, now);
@@ -636,7 +636,7 @@ export class RoutineScheduler {
     const expected = (await readJson<Record<string, string>>(hooksPath(), {}))[routineId];
     if (!expected || !/^[a-f0-9]{48}$/.test(expected) || !timingSafeEqual(Buffer.from(expected), Buffer.from(secret))) return reply(404, { error: "not found" }), true;
     const values = await this.host.values();
-    const bot = values?.bots.find((entry) => !entry.archived && entry.routines.some((routine) => routine.id === routineId));
+    const bot = values?.bots.find((entry) => isBotActive(entry) && entry.routines.some((routine) => routine.id === routineId));
     const routine = bot?.routines.find((entry) => entry.id === routineId);
     if (!values || !bot || !routine || routine.schedule.kind !== "webhook") return reply(404, { error: "not found" }), true;
     if (!this.paseo) return reply(503, { error: this.host.bootstrapError ?? "Paseo is still connecting." }), true;

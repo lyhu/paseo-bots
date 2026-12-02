@@ -11,23 +11,37 @@ import { activeTurnBehaviorFor, enqueue, takeQueued, type QueuedMessage, type Se
 // ---------------------------------------------------------------- sent attachments
 
 // Paseo's timeline keeps only the text of user messages, so attachments sent
-// from this app are remembered for the session, like Paseo's own composer does.
+// from this app are remembered per chat, like Paseo's own composer does.
+// Keying by chat keeps the text fallback from matching another chat's message.
 interface Sent {
   messageId: string;
   text: string;
   attachments: ComposerAttachment[];
 }
 
-const sent: Sent[] = [];
+const sent = new Map<string, Sent[]>();
 
-export function rememberSent(messageId: string, text: string, attachments: ComposerAttachment[]): void {
-  if (attachments.length > 0) sent.push({ messageId, text, attachments });
+export function rememberSent(sessionKey: string, messageId: string, text: string, attachments: ComposerAttachment[]): void {
+  if (attachments.length === 0) return;
+  const entries = sent.get(sessionKey) ?? [];
+  entries.push({ messageId, text, attachments });
+  sent.set(sessionKey, entries);
 }
 
 /** Matches by message id, then by text for providers that assign their own ids. */
-export function sentAttachments(item: { text: string; messageId?: string; clientMessageId?: string }): ComposerAttachment[] {
+export function sentAttachments(sessionKey: string, item: { text: string; messageId?: string; clientMessageId?: string }): ComposerAttachment[] {
+  const entries = sent.get(sessionKey) ?? [];
   const ids = [item.messageId, item.clientMessageId].filter(Boolean);
-  return (sent.find((entry) => ids.includes(entry.messageId)) ?? sent.find((entry) => entry.text === item.text.trim()))?.attachments ?? [];
+  return (entries.find((entry) => ids.includes(entry.messageId)) ?? entries.find((entry) => entry.text === item.text.trim()))?.attachments ?? [];
+}
+
+/** A new chat starts under its draft key; its first row arrives under the agent id. */
+export function moveSentAttachments(from: string, to: string): void {
+  if (from === to) return;
+  const entries = sent.get(from);
+  if (!entries?.length) return;
+  sent.delete(from);
+  sent.set(to, [...(sent.get(to) ?? []), ...entries]);
 }
 
 export function newMessageId(): string {
@@ -36,7 +50,7 @@ export function newMessageId(): string {
 
 /** Test hook: forgets every remembered send. */
 export function clearSentAttachments(): void {
-  sent.length = 0;
+  sent.clear();
 }
 
 // ---------------------------------------------------------------- send queue
@@ -111,6 +125,8 @@ export interface OutgoingMessage {
 export interface DeliverInput {
   api: PaseoApi | null;
   agentId: string | null;
+  /** The chat this send belongs to; remembers attachments for its timeline. */
+  sessionKey: string;
   /** The bot's host runs this plugin's tools (so /learn expands there). */
   isLocal: boolean;
   message: { text: string; attachments: ComposerAttachment[] };
@@ -130,7 +146,7 @@ export async function deliverOutgoing(input: DeliverInput): Promise<void> {
   const outgoing = (input.agentId && input.isLocal ? expandLearn(typed) : null) ?? (typed || "See the attached files.");
   const messageId = newMessageId();
   const wire = toWire(input.message.attachments);
-  rememberSent(messageId, outgoing, input.message.attachments);
+  rememberSent(input.sessionKey, messageId, outgoing, input.message.attachments);
   if (input.agentId && input.api) {
     // `activeTurnBehavior` is forwarded to the daemon as-is (send_agent_message_request).
     const options = {

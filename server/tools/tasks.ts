@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Bot } from "../../shared/bot";
+import { isBotActive, type Bot } from "../../shared/bot";
 import { ASKED_BY_LABEL } from "../../shared/handoff";
 import {
   DELIVERY_KINDS,
@@ -69,7 +69,7 @@ async function requireWorkerDispatch(caller: ToolCaller, taskId: string, dispatc
 }
 
 async function resolveTarget(caller: ToolCaller, wanted: string): Promise<Bot> {
-  const others = (await caller.host.bots()).filter((entry) => entry.id !== caller.bot.id && !entry.archived);
+  const others = (await caller.host.bots()).filter((entry) => entry.id !== caller.bot.id && isBotActive(entry));
   const key = wanted.trim().toLowerCase();
   const exact = others.find((entry) => entry.id === wanted.trim());
   const named = others.filter((entry) => entry.name.trim().toLowerCase() === key);

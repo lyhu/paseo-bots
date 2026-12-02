@@ -13,7 +13,7 @@ import type { BotHost } from "../data";
 import { homeIndicatorInset } from "../keyboard";
 import { translate, useI18n, useT } from "../i18n";
 import { CONTENT_MAX_WIDTH, errorText, nativeTokens, placeholderColor, useHover } from "../native";
-import { newMessageId } from "../sent-attachments";
+import { newMessageId } from "./session/outbox";
 import { stopAgent } from "../stop-agent";
 import { measureAnchor, useMenu, type MenuEntry } from "../ui/Menu";
 import { decodeUtf8, domNode, focusWithRetries, listenForFileDrop, listenForImagePaste, pickFileHandles, surfaceIsVisible, type FileHandle } from "../web";
@@ -313,7 +313,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
   // ------------------------------------------------------------ sending
 
   const deliver = (message: { text: string; attachments: ComposerAttachment[] }) =>
-    deliverOutgoing({ api: host.api, agentId, isLocal: host.isLocal, message, sendBehavior, onStart });
+    deliverOutgoing({ api: host.api, agentId, sessionKey: draftKey, isLocal: host.isLocal, message, sendBehavior, onStart });
 
   const errorMessage = (error: unknown) => (error instanceof Error && error.message ? error.message : tr("Failed to send message"));
 

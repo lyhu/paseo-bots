@@ -6,6 +6,7 @@ import {
   clearQueues,
   clearSentAttachments,
   deliverOutgoing,
+  moveSentAttachments,
   queueMessage,
   readQueued,
   rememberSent,
@@ -166,29 +167,29 @@ describe("chat session outbox", () => {
     const send = vi.fn(async () => ({}));
     const api = { agents: { ref: () => ({ send }) } } as unknown as PaseoApi;
     const onStart = vi.fn(async () => {});
-    await deliverOutgoing({ api, agentId: "chat", isLocal: true, message: { text: "  hello  ", attachments: [image("a")] }, sendBehavior: "steer", onStart });
+    await deliverOutgoing({ api, agentId: "chat", sessionKey: "agent:local:chat", isLocal: true, message: { text: "  hello  ", attachments: [image("a")] }, sendBehavior: "steer", onStart });
     expect(onStart).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledTimes(1);
     const [text, options] = send.mock.calls[0] as unknown as [string, { messageId: string; activeTurnBehavior: string; images: unknown[] }];
     expect(text).toBe("hello");
     expect(options.activeTurnBehavior).toBe("steer");
     expect(options.images).toHaveLength(1);
-    expect(sentAttachments({ text, messageId: options.messageId })).toHaveLength(1);
+    expect(sentAttachments("agent:local:chat", { text, messageId: options.messageId })).toHaveLength(1);
   });
 
   it("starts a new chat with the first message when no agent exists yet", async () => {
     const onStart = vi.fn(async (_message: { text: string; messageId: string; images: unknown[]; attachments: unknown[] }) => {});
-    await deliverOutgoing({ api: null, agentId: null, isLocal: true, message: { text: "first", attachments: [note("n")] }, sendBehavior: "queue", onStart });
+    await deliverOutgoing({ api: null, agentId: null, sessionKey: "new:local:bot", isLocal: true, message: { text: "first", attachments: [note("n")] }, sendBehavior: "queue", onStart });
     expect(onStart).toHaveBeenCalledTimes(1);
     const message = onStart.mock.calls[0]![0];
     expect(message.text).toBe("first");
     expect(message.attachments).toHaveLength(1);
-    expect(sentAttachments({ text: "first", messageId: message.messageId })).toHaveLength(1);
+    expect(sentAttachments("new:local:bot", { text: "first", messageId: message.messageId })).toHaveLength(1);
   });
 
   it("sends a placeholder when only attachments were picked", async () => {
     const onStart = vi.fn(async (_message: { text: string }) => {});
-    await deliverOutgoing({ api: null, agentId: null, isLocal: false, message: { text: "   ", attachments: [note("n")] }, sendBehavior: "steer", onStart });
+    await deliverOutgoing({ api: null, agentId: null, sessionKey: "new:local:bot", isLocal: false, message: { text: "   ", attachments: [note("n")] }, sendBehavior: "steer", onStart });
     expect(onStart.mock.calls[0]![0].text).toBe("See the attached files.");
   });
 
@@ -207,10 +208,18 @@ describe("chat session outbox", () => {
     expect(readQueued("chat").map((item) => item.text)).toEqual(["retry", "two"]);
   });
 
-  it("matches a sent message by client id before falling back to text", () => {
-    rememberSent("server-id", "hello", [image("a")]);
-    expect(sentAttachments({ text: "hello", clientMessageId: "server-id" })).toHaveLength(1);
-    expect(sentAttachments({ text: "hello" })).toHaveLength(1);
-    expect(sentAttachments({ text: "other" })).toHaveLength(0);
+  it("matches a sent message by client id before falling back to text, within its chat", () => {
+    rememberSent("chat", "server-id", "hello", [image("a")]);
+    expect(sentAttachments("chat", { text: "hello", clientMessageId: "server-id" })).toHaveLength(1);
+    expect(sentAttachments("chat", { text: "hello" })).toHaveLength(1);
+    expect(sentAttachments("chat", { text: "other" })).toHaveLength(0);
+    expect(sentAttachments("other", { text: "hello" })).toHaveLength(0);
+  });
+
+  it("moves a new chat's remembered sends to the started chat", () => {
+    rememberSent("new:local:bot", "m1", "hello", [note("n")]);
+    moveSentAttachments("new:local:bot", "agent:local:agent-1");
+    expect(sentAttachments("new:local:bot", { text: "hello" })).toHaveLength(0);
+    expect(sentAttachments("agent:local:agent-1", { text: "hello" })).toHaveLength(1);
   });
 });

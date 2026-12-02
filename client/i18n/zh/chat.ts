@@ -1,8 +1,6 @@
 export const chat: Record<string, string> = {
   // 聊天头与空态
-  "New chat": "新聊天",
   "Back to bots": "返回 Bots",
-  "Bot actions": "Bot 操作",
   "Find in chat": "在聊天中查找",
   "Saved messages": "已保存的消息",
   "Show bot settings": "显示 Bot 设置",
@@ -12,7 +10,6 @@ export const chat: Record<string, string> = {
   "Open {{name}}": "打开 {{name}}",
   "Remove image attachment": "移除图片附件",
   "Remove file attachment": "移除文件附件",
-  "Remove": "移除",
   "Attaching {{name}}": "正在附加 {{name}}",
 
   // Composer 基本操作
@@ -33,7 +30,6 @@ export const chat: Record<string, string> = {
   "Canceling agent": "正在取消 Agent",
   "Stop agent": "停止 Agent",
   "Edit queued message": "编辑排队消息",
-  "Edit": "编辑",
   "Send queued message now": "立即发送排队消息",
   "Send now": "立即发送",
   "Interrupt agent": "打断 Agent",
@@ -61,7 +57,6 @@ export const chat: Record<string, string> = {
   "Scroll to bottom": "滚动到底部",
   "Message saved": "消息已保存",
   "Bookmark removed": "已移除书签",
-  "You": "你",
   "Saved messages · {{name}}": "已保存的消息 · {{name}}",
   "Bookmarks open the original message in its chat. They sync with this host and stay out of bot and team exports.": "书签会在原聊天中打开对应的消息。它们与本主机同步，且不会出现在 Bot 和团队导出中。",
   "Find saved chats": "查找已保存的聊天",
@@ -76,7 +71,6 @@ export const chat: Record<string, string> = {
   "Saved from {{title}}": "保存自 {{title}}",
   "Bookmark": "书签",
   "{{count}} more saved messages": "另有 {{count}} 条已保存消息",
-  "Show more": "显示更多",
 
   // 流内通用
   "This chat's history has changed and the original saved message is no longer available.": "此聊天的历史已发生变化，原保存的消息已不可用。",
@@ -85,10 +79,8 @@ export const chat: Record<string, string> = {
   "Searched {{count}} older pages. The saved message may be further back.": "已搜索 {{count}} 个较早的页面，该消息可能在更早的位置。",
   "Finding saved message…": "正在查找已保存的消息…",
   "Keep looking": "继续查找",
-  "Cancel": "取消",
   "Couldn't refresh agent history.": "无法刷新 Agent 历史。",
   "Retrying…": "正在重试…",
-  "Retry": "重试",
   "This agent is archived": "此 Agent 已归档",
   "This chat is no longer available.": "此聊天已不可用。",
   "Quote in reply": "引用回复",
@@ -99,8 +91,6 @@ export const chat: Record<string, string> = {
   "Show original response": "显示原始回复",
   "Copy message": "复制消息",
   "Copy turn": "复制本轮",
-  "Copied": "已复制",
-  "Copy": "复制",
   "Read aloud": "朗读",
   "Stop reading": "停止朗读",
   "This message was capped ({{bytes}} bytes).": "此消息已被截断（{{bytes}} 字节）。",
@@ -143,13 +133,10 @@ export const chat: Record<string, string> = {
   "Connect {{name}}": "连接 {{name}}",
   "Open the page again": "再次打开页面",
   "Sign in": "登录",
-  "Continue": "继续",
   "Couldn't send it: {{error}}": "无法发送：{{error}}",
 
   // 交接卡
-  "Working": "处理中",
   "Needs approval": "需要批准",
-  "Failed": "失败",
   "Answered": "已回答",
   "Archived": "已归档",
   "Asked {{name}}": "已询问 {{name}}",
@@ -199,7 +186,6 @@ export const chat: Record<string, string> = {
   "Copy draft": "复制草稿",
   "Add to reply": "加入回复",
   "Preserves the text already in your reply": "保留你回复中已有的文本",
-  "Add": "添加",
   "Response": "回复",
   "You dismissed this card. The bot was told not to perform the proposed action.": "你忽略了此卡片，Bot 已被告知不要执行所提议的操作。",
   "You chose “{{action}}”. Your answer was sent to the bot.": "你选择了“{{action}}”，回答已发送给 Bot。",
@@ -263,14 +249,12 @@ export const chat: Record<string, string> = {
 
   // 问题表单
   "Submit": "提交",
-  "Next": "下一步",
   "Type your answer...": "输入你的回答…",
   "Other...": "其他…",
   "Question {{index}} of {{total}}": "第 {{index}} 个问题，共 {{total}} 个",
 
   // 例程运行卡
   "Running": "运行中",
-  "Done": "完成",
   "Stopped": "已停止",
   "Skipped": "已跳过",
   "Missed": "已错过",
@@ -281,7 +265,6 @@ export const chat: Record<string, string> = {
 
   // 来源卡
   "Sources": "来源",
-  "Open": "打开",
   "Couldn't open the source: {{error}}": "无法打开来源：{{error}}",
   "{{count}} sources": "{{count}} 个来源",
   "Show fewer": "显示更少",
@@ -300,12 +283,9 @@ export const chat: Record<string, string> = {
   "Ask {{name}}": "询问 {{name}}",
 
   // 斜杠命令与模型控件
-  "Loading...": "加载中…",
   "No results found.": "未找到结果。",
-  "Model": "模型",
   "Reasoning": "推理",
   "Approval mode": "批准模式",
-  "Default": "默认",
   "Unavailable on this provider": "此提供商不可用",
   "Model, reasoning and approval mode: {{value}}": "模型、推理和批准模式：{{value}}",
   "Model and reasoning": "模型与推理",

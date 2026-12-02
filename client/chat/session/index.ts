@@ -11,6 +11,7 @@ export {
   clearQueues,
   clearSentAttachments,
   deliverOutgoing,
+  moveSentAttachments,
   newMessageId,
   queueMessage,
   readQueued,

@@ -61,4 +61,6 @@ export const common: Record<string, string> = {
   "Search settings": "搜索设置",
   'No settings match "{{query}}"': '没有匹配的设置："{{query}}"',
   "Added {{count}} bots": "已添加 {{count}} 个 Bot",
+  "{{count}} routine": "{{count}} 个例程",
+  "{{count}} routines": "{{count}} 个例程",
 };

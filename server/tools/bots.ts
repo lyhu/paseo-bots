@@ -2,7 +2,7 @@ import type { PaseoApi } from "../paseo";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { foldText } from "../../shared/activity";
-import { BOT_LABEL } from "../../shared/bot";
+import { BOT_LABEL, isBotActive } from "../../shared/bot";
 import { ASKED_BY_LABEL, ASKED_IN_LABEL, ASK_NOTIFY_LABEL, HANDOFF_REQUEST_METADATA, type HandoffCard } from "../../shared/handoff";
 import { newUuid } from "../../shared/uuid";
 import { TASK_ID_PATTERN, TASK_WORKER_LABEL } from "../../shared/tasks";
@@ -21,7 +21,7 @@ export const listBots = defineTool({
   description: "List the other bots on this Paseo host: id, name, what each does. Use it before asking another bot for help.",
   input: z.object({}),
   async run(_args, { bot, host }) {
-    const others = (await host.bots()).filter((entry) => entry.id !== bot.id && !entry.archived);
+    const others = (await host.bots()).filter((entry) => entry.id !== bot.id && isBotActive(entry));
     if (others.length === 0) return "There are no other bots.";
     return others
       .map((entry) => {
@@ -134,7 +134,7 @@ export const askBot = defineTool({
   available: mayAsk,
   async run({ bot: wanted, message, chat_id: existingChatId, request_key, task_id, wait = true, notify = true }, caller) {
     const { bot, host, relay } = caller;
-    const others = (await host.bots()).filter((entry) => entry.id !== bot.id && !entry.archived);
+    const others = (await host.bots()).filter((entry) => entry.id !== bot.id && isBotActive(entry));
     const key = wanted.trim().toLowerCase();
     const exact = others.find((entry) => entry.id === wanted.trim());
     const named = others.filter((entry) => entry.name.trim().toLowerCase() === key);

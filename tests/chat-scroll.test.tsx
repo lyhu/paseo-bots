@@ -27,7 +27,7 @@ vi.mock("../client/chat/stream/ui", () => ({ SecondaryButton: "SecondaryButton" 
 vi.mock("../client/native", () => ({ CONTENT_MAX_WIDTH: 800, nativeTokens: () => ({ dark: true }) }));
 vi.mock("../client/typography", () => ({ ui: (size: number) => size }));
 vi.mock("../client/speech", () => ({ canSpeak: false, speak: vi.fn(), stopSpeaking: vi.fn() }));
-vi.mock("../client/sent-attachments", () => ({ sentAttachments: () => [] }));
+vi.mock("../client/chat/session/outbox", () => ({ sentAttachments: () => [] }));
 vi.mock("../client/ui/Tooltip", () => ({ tooltip: () => ({}) }));
 vi.mock("../client/web", () => ({
   scrollWebListToEnd: mocked.measuredEnd,
@@ -46,7 +46,7 @@ const entries = [
 
 async function mount(overrides: Partial<ChatStreamProps> = {}) {
   const chat: ChatState = { entries, agent: null, loading: false, error: null, hasOlder: true, loadingOlder: false, retrying: false, loadOlder: vi.fn(), retry: vi.fn() };
-  const props: ChatStreamProps = { colors: {} as ChatStreamProps["colors"], chat, api: null, agentId: "chat", compact: false, platform: "web", typeVersion: 0, ...overrides };
+  const props: ChatStreamProps = { colors: {} as ChatStreamProps["colors"], chat, api: null, agentId: "chat", sessionKey: "agent:local:chat", compact: false, platform: "web", typeVersion: 0, ...overrides };
   await act(async () => { root = create(<ChatStream {...props} />); });
   return {
     props,

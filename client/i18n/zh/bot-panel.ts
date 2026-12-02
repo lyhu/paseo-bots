@@ -1,17 +1,5 @@
 export const botPanel: Record<string, string> = {
   // 小节与分组
-  Overview: "概览",
-  Identity: "身份",
-  Soul: "常驻指令",
-  Skills: "技能",
-  Playbooks: "操作手册",
-  Memory: "记忆",
-  Routines: "例程",
-  Access: "访问",
-  Model: "模型",
-  Permissions: "权限",
-  History: "历史",
-  Usage: "用量",
   Bot: "Bot",
   Knowledge: "知识",
   Automation: "自动化",
@@ -25,8 +13,6 @@ export const botPanel: Record<string, string> = {
   Colour: "颜色",
   Shape: "形状",
   "Image URL": "图片 URL",
-  Name: "名称",
-  Title: "头衔",
   Blurb: "简介",
   Voice: "语音",
   "Read replies aloud": "朗读回复",
@@ -49,10 +35,6 @@ export const botPanel: Record<string, string> = {
   "Always allowed": "始终允许",
   Host: "主机",
   "Agent profile": "Agent 配置",
-  Provider: "Provider",
-  Thinking: "思考",
-  Mode: "模式",
-  "Contact other bots": "联系其他 Bot",
   "Allowed commands": "允许的命令",
   "Earlier versions": "历史版本",
   Chats: "会话",
@@ -79,7 +61,6 @@ export const botPanel: Record<string, string> = {
   "Standing instructions are over 24 KB.": "常驻指令超过 24 KB。",
 
   // controls
-  "Clear search": "清除搜索",
   "Hide advanced": "隐藏高级",
   "Show advanced": "显示高级",
   Advanced: "高级",
@@ -87,7 +68,6 @@ export const botPanel: Record<string, string> = {
 
   // picture
   "Pick a picture under 20 MB.": "请选择小于 20 MB 的图片。",
-  Automatic: "自动",
   "Colour {{index}}": "颜色 {{index}}",
   Image: "图片",
   "Custom picture": "自定义图片",
@@ -181,8 +161,6 @@ export const botPanel: Record<string, string> = {
   "You approve each request, when the mode asks before using tools": "当模式在使用工具前询问时，每次请求都由你批准",
   "Without asking you first": "无需先询问你",
   Never: "从不",
-  "Ask first": "先询问",
-  Allowed: "允许",
   Commands: "命令",
   "Commands this bot runs without asking you: the exact command, in the exact folder. Add one with Always allow on the command's approval card.": "此 Bot 无需询问你即可运行的命令：完全相同的命令，在完全相同的文件夹中。可在命令的审批卡片上选择“始终允许”来添加。",
   "{{count}} command": "{{count}} 条命令",
@@ -213,7 +191,6 @@ export const botPanel: Record<string, string> = {
   "{{lines}} lines · {{size}} KB": "{{lines}} 行 · {{size}} KB",
   "{{injected}} of {{max}} lines · {{size}} of {{maxSize}} KB loaded into every chat": "已加载到每个会话：{{injected}} / {{max}} 行 · {{size}} / {{maxSize}} KB",
   "Over the budget, so the end is left out": "超出预算，因此末尾被截断",
-  "Path copied": "路径已复制",
   "{{count}} change, with undo": "{{count}} 处更改，可撤销",
   "{{count}} changes, with undo": "{{count}} 处更改，可撤销",
   "No changes yet": "暂无更改",
@@ -230,7 +207,6 @@ export const botPanel: Record<string, string> = {
   "Could not read memory": "无法读取记忆",
   "{{label}} contents": "{{label}} 内容",
   "- Prefers short replies\n- Works Mon-Fri, CET": "- 偏好简短回复\n- 周一至周五工作，CET",
-  "Saving...": "保存中...",
 
   // Knowledge: playbooks
   "Delete playbook": "删除操作手册",
@@ -248,7 +224,6 @@ export const botPanel: Record<string, string> = {
   "1. Export last month's transactions.\n2. Reconcile them against the bank statement.\n3. ...": "1. 导出上个月的交易。\n2. 将它们与银行对账单核对。\n3. ...",
 
   // Overview
-  Setup: "设置",
   "Starts a chat where the bot interviews you and proposes its own instructions and memory": "开启一个会话，Bot 会在其中采访你，并提出自己的指令和记忆",
   "About this bot": "关于此 Bot",
   Summary: "摘要",

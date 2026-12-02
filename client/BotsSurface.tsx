@@ -33,7 +33,7 @@ import { confirmDialog, errorText, nativeTokens } from "./native";
 import { MenuProvider, useMenu } from "./ui/Menu";
 import { useTooltipTheme } from "./ui/Tooltip";
 import { homeIndicatorInset, useKeyboardHeight } from "./keyboard";
-import { newMessageId } from "./sent-attachments";
+import { newMessageId } from "./chat/session/outbox";
 import { BotPanel, botSectionTitle, type SectionId } from "./panel/BotPanel";
 import { useBotSettings } from "./useBotSettings";
 import { useChat } from "./useChat";
@@ -48,6 +48,7 @@ import { useSurfaceVisibility } from "./useSurfaceVisibility";
 import { useDraftStore } from "./chat/composer/drafts";
 import { composerDraftKey } from "./chat/composer/logic";
 import { beginDraftCreation } from "./chat/composer/draft-creation";
+import { moveSentAttachments } from "./chat/session/outbox";
 import { I18nProvider, useT, useI18n, translate } from "./i18n";
 
 type Colors = PluginTheme["colors"];
@@ -678,6 +679,9 @@ function SelectedChat({ colors, bot, library, selection, selectionIdentity, loca
         message,
         title,
       });
+      // The first message was remembered under the new-chat draft key; its
+      // timeline row now belongs to the started chat's key.
+      moveSentAttachments(composerDraftKey(host.key, bot.id, null), composerDraftKey(host.key, bot.id, id));
       await queryClient.invalidateQueries({ queryKey: ["paseo-bots", "chats", host.key, bot.id] });
       onStarted(id);
     } finally {

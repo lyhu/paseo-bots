@@ -39,25 +39,16 @@ function BotsPageContent({ props, title, onBack, children }: { props: PluginScre
   return <View style={{ flex: 1, backgroundColor: props.theme.colors.surface0 }}><BackBar colors={props.theme.colors} title={translate(locale, title)} backLabel={translate(locale, "Back to Bots")} onBack={onBack} />{children}</View>;
 }
 
-/** 把静态屏幕名映射到宿主消息键。 */
-const SCREEN_TITLE_MESSAGES: Record<string, "screens.bots" | "screens.chat" | "screens.botSettings" | "screens.skills" | "screens.teamMap"> = {
-  Bots: "screens.bots",
-  Chat: "screens.chat",
-  "Bot settings": "screens.botSettings",
-  "Skills & Tools": "screens.skills",
-  "Team map": "screens.teamMap",
-};
-
+/** 屏幕标题统一取自宿主的 screens.* 消息目录。 */
 function registerBotScreen(client: PluginClientContext, definition: typeof BOT_SCREENS[number]) {
-  const { id, title } = definition;
-  const messageKey = SCREEN_TITLE_MESSAGES[title];
+  const { id, titleKey } = definition;
   function BotScreenPage(props: PluginScreenProps) {
     const screen = resolveBotScreen(id, props.params);
     return <BotsSurface key={`${props.host.id}:${screen}`} {...props} screen={screen} openScreen={(input) => client.openScreen(input)} />;
   }
   client.addScreen({
     id,
-    title: (params) => resolveBotScreen(id, params) === "bots" ? MESSAGES.message("screens.bots") : params.title || MESSAGES.message(messageKey),
+    title: (params) => resolveBotScreen(id, params) === "bots" ? MESSAGES.message("screens.bots") : params.title || MESSAGES.message(titleKey),
     Component: BotScreenPage,
   });
 }

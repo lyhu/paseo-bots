@@ -8,7 +8,7 @@ import { accounts, catalog, readState } from "./composio";
 import { botSkills, composeSystemPrompt, promptSections, type Bot, type BotGroup, type BotSettingsValues, type Library, type PromptContext } from "../shared/bot";
 import { teamOf, teamPrompt } from "../shared/groups";
 import { linkBotSkills, skillSha } from "./library";
-import { injectedMemory, MAIN_MEMORY, memoryFolder, recentLogEntries } from "./memory";
+import { injectedMemory, MAIN_MEMORY, memoryFolder, memoryTopicNames, recentLogEntries } from "./memory";
 
 /**
  * The connected apps a bot may use right now (allowed for it and signed in on
@@ -57,6 +57,7 @@ export async function promptContext(bot: Bot, local: boolean, library: Library, 
   return {
     memory: await injectedMemory(bot.id),
     memoryPath: join(memoryFolder(bot.id), MAIN_MEMORY),
+    memoryTopics: await memoryTopicNames(bot.id),
     recentWork: recentWork(await recentLogEntries(bot.id, 3), new Date()),
     playbooks,
     team,

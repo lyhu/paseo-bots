@@ -22,7 +22,6 @@ function chat(overrides: Partial<BotChatSnapshot> = {}): BotChatSnapshot {
     title: "Chat",
     labels: {},
     archived: false,
-    status: "idle",
     busy: false,
     state: "idle",
     pendingPermission: false,

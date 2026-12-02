@@ -1,4 +1,4 @@
-import { address, workspacePath, type FleetApplyResult, type FleetBinding, type FleetEnvironment, type FleetInstance, type FleetManifest, type FleetPlanAction, type FleetPlanResult, type FleetProject, type FleetSchedule, type FleetWorkspace } from "../../shared/fleet";
+import { address, fleetAddressKey, workspacePath, type FleetAddress, type FleetApplyResult, type FleetBinding, type FleetEnvironment, type FleetInstance, type FleetManifest, type FleetPlanAction, type FleetPlanResult, type FleetProject, type FleetSchedule, type FleetWorkspace } from "../../shared/fleet";
 import type { FleetStateStore } from "./state";
 import type { FleetTarget, ProjectInfo, ScheduleInfo, WorkspaceInfo } from "./target";
 
@@ -83,8 +83,9 @@ export async function planFleet(manifest: FleetManifest, target: FleetTarget, st
   const unreachable: PlanResult["unreachable"] = [];
   const snapshots = new Map<string, Promise<EndpointSnapshot>>();
   const receipts = await store.snapshot();
-  const receiptFor = (projectKey: string, environment: string, serverId: string, kind: ResourceKind, key: string) =>
-    receipts.find((entry) => entry.projectKey === projectKey && entry.environment === environment && entry.serverId === serverId && entry.kind === kind && entry.key === key);
+  const receiptsByAddress = new Map(receipts.map((entry) => [fleetAddressKey(entry), entry]));
+  const receiptFor = (projectKey: string, environment: string, serverId: string, kind: FleetAddress["kind"], key: string) =>
+    receiptsByAddress.get(fleetAddressKey({ projectKey, environment, serverId, kind, key }));
 
   const order = dependencyOrderProjects(manifest);
   for (const project of order) {

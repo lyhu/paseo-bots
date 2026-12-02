@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { checkAppCall, type AppLimit } from "../shared/apps";
-import type { Bot, McpServerConfig } from "../shared/bot";
+import { isBotActive, isBotLocal, type Bot, type McpServerConfig } from "../shared/bot";
 import { accounts, appTools, connectedSlugs, deadline, readState, session, writeState } from "./composio";
 import type { BotsHost } from "./host";
 import { answerMcp, type BotTool } from "./tools/mcp";
@@ -177,7 +177,7 @@ export class Relay {
     if (!parsed) return;
     const bot = await this.host.bot(botId);
     const id = (parsed.message.id as string | number | undefined) ?? null;
-    if (!bot || bot.archived) return json(response, 403, { jsonrpc: "2.0", id, error: { code: -32001, message: "This bot no longer exists." } });
+    if (!isBotActive(bot)) return json(response, 403, { jsonrpc: "2.0", id, error: { code: -32001, message: "This bot no longer exists." } });
     const answer = await answerMcp(parsed.message, this.tools, { bot, agentId, host: this.host, relay: this });
     if (!answer) return response.writeHead(202).end();
     json(response, 200, answer);
@@ -193,7 +193,7 @@ export class Relay {
     if (!parsed) return;
     const bot = await this.host.bot(botId);
     const id = (parsed.message.id as string | number | undefined) ?? null;
-    if (!bot || bot.archived || bot.hostId || bot.apps.length === 0) {
+    if (!isBotLocal(bot) || bot.apps.length === 0) {
       return json(response, 403, { jsonrpc: "2.0", id, error: { code: -32001, message: "Connected apps are off for this bot. Turn them on under its Access settings in Paseo." } });
     }
     // Limits need Composio's tool lists, so they're looked up for tool calls only.

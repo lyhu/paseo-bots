@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import ts from "typescript";
-import { translate, zhResources } from "../client/i18n";
+import { translate, zhModules, zhResources } from "../client/i18n";
 import { formatRelativeTime } from "../client/i18n/format";
 import { relativeTime } from "../shared/time";
 
@@ -127,6 +127,21 @@ describe("formatRelativeTime", () => {
     expect(formatRelativeTime(null, "en", now)).toBe("");
     expect(formatRelativeTime(undefined, "en", now)).toBe("");
     expect(formatRelativeTime("not-a-date", "en", now)).toBe("");
+  });
+});
+
+describe("zh resources", () => {
+  it("defines each source string in exactly one module", () => {
+    const owners = new Map<string, string>();
+    const duplicates: string[] = [];
+    for (const [file, messages] of Object.entries(zhModules)) {
+      for (const key of Object.keys(messages)) {
+        const owner = owners.get(key);
+        if (owner) duplicates.push(`${key} (${owner}, ${file})`);
+        else owners.set(key, file);
+      }
+    }
+    expect(duplicates).toEqual([]);
   });
 });
 

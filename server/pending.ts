@@ -1,5 +1,4 @@
-import type { Bot } from "../shared/bot";
-import { BOT_LABEL } from "../shared/bot";
+import { BOT_LABEL, isBotLocal, type Bot } from "../shared/bot";
 import { pendingItems, type PendingCoverage, type PendingItem, type PendingPermissionInput } from "../shared/pending";
 import type { Task } from "../shared/tasks";
 import type { BotsHost } from "./host";
@@ -76,7 +75,7 @@ async function listPermissions(host: BotsHost, bots: readonly Bot[]): Promise<Pe
 export async function listPendingWork(host: BotsHost, botId?: string): Promise<PendingWork> {
   const generatedAt = new Date().toISOString();
   const bots = (await host.bots()).filter((bot) => !botId || bot.id === botId);
-  const local = bots.filter((bot) => bot.hostId === null && !bot.archived);
+  const local = bots.filter(isBotLocal);
   const remoteSkipped = bots.filter((bot) => bot.hostId !== null).length;
 
   const permissions = await listPermissions(host, local);

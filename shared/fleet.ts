@@ -108,6 +108,18 @@ export const FleetBindingSchema = z.object({
 }).strict();
 export type FleetBinding = z.infer<typeof FleetBindingSchema>;
 
+/** The part of a binding that names one logical resource. */
+export type FleetAddress = Pick<FleetBinding, "projectKey" | "environment" | "serverId" | "kind" | "key">;
+
+/** Stable key for a logical resource, shared by the receipt store and the planner. */
+export function fleetAddressKey(entry: FleetAddress): string {
+  return [entry.projectKey, entry.environment, entry.serverId, entry.kind, entry.key].join("\0");
+}
+
+export function sameFleetAddress(left: FleetAddress, right: FleetAddress): boolean {
+  return fleetAddressKey(left) === fleetAddressKey(right);
+}
+
 export const FleetStateSchema = z.object({
   version: z.literal(1),
   bindings: z.array(FleetBindingSchema),

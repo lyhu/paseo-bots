@@ -190,6 +190,16 @@ export const BotSchema = z.object({
 });
 export type Bot = z.infer<typeof BotSchema>;
 
+/** A bot that still exists and has not been archived. */
+export function isBotActive(bot: Bot | null | undefined): bot is Bot {
+  return !!bot && !bot.archived;
+}
+
+/** A bot whose chats, tools and routines run on this host. */
+export function isBotLocal(bot: Bot | null | undefined): bot is Bot {
+  return isBotActive(bot) && !bot.hostId;
+}
+
 const HistoryEntrySchema = z.object({ botId: z.string(), at: z.string(), snapshot: BotSchema });
 export type HistoryEntry = z.infer<typeof HistoryEntrySchema>;
 
@@ -452,6 +462,8 @@ export interface PromptContext {
   /** MEMORY.md, already trimmed to the injection budget. */
   memory: string;
   memoryPath: string | null;
+  /** Topic files under memory/, which the bot may read when a task needs them. */
+  memoryTopics?: string[];
   /** The recent-work brief: the newest line from each chat of the last two days. */
   recentWork: string[];
   /** Playbooks whose triggers appear in the chat's first message. */
@@ -492,9 +504,12 @@ export function promptSections(bot: Bot, context: PromptContext): PromptSection[
   if (context.team) sections.push({ title: "Team", text: context.team });
   if (context.memoryPath) {
     const body = context.memory.trim() ? `\n\nCurrent memory:\n${context.memory.trim()}` : "\n\nYour memory is empty so far.";
+    const topics = context.memoryTopics?.length
+      ? `\nLonger notes live in topic files (${context.memoryTopics.map((name) => `memory/${name}`).join(", ")}); read one when a task needs it.`
+      : "";
     sections.push({
       title: "Memory",
-      text: `Your long-term memory lives in ${context.memoryPath}. When you learn something durable about the user or your work (preferences, recurring tasks, key facts), update that file: keep it short, factual and organised, and never store secrets. The app keeps a daily log of your chats in memory/log/ beside it.${body}`,
+      text: `Your long-term memory lives in ${context.memoryPath}. When you learn something durable about the user or your work (preferences, recurring tasks, key facts), update that file: keep it short, factual and organised, and never store secrets. The app keeps a daily log of your chats in memory/log/ beside it.${topics}${body}`,
     });
   }
   if (context.recentWork.length > 0) {

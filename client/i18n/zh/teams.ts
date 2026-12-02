@@ -6,14 +6,10 @@ export const teams: Record<string, string> = {
   teams: "个团队",
   item: "项",
   items: "项",
-  routine: "个例程",
-  routines: "个例程",
   "unknown error": "未知错误",
 
   // 团队地图
-  "Team map": "团队地图",
   "Your bots, their teams and who leads them": "你的 Bot、它们所属的团队以及负责人",
-  "Back to bots": "返回 Bots",
   "No teams yet": "还没有团队",
   "A team is a few bots with a Chief of Staff, who takes your requests and hands parts to the others.":
     "团队由几个 Bot 组成并设有一位负责人，负责人接收你的请求并把部分工作分给其他成员。",
@@ -21,24 +17,12 @@ export const teams: Record<string, string> = {
   "No Chief of Staff yet": "还没有负责人",
   "No other members": "没有其他成员",
   "Bots without a team": "未加入团队的 Bot",
-  "Other bots": "其他 Bot",
-  "Open {{name}}": "打开 {{name}}",
-  Working: "工作中",
   "Waiting for you": "等待你",
 
   // 团队设置
-  "Edit team": "编辑团队",
   "New team": "新建团队",
-  Operations: "运营",
   Logo: "标志",
-  Picture: "图片",
-  "Your picture": "你上传的图片",
-  "The image from its URL": "来自其 URL 的图片",
   "Pixel art drawn for this team": "为此团队绘制的像素图",
-  Reroll: "重新生成",
-  "Upload a picture": "上传图片",
-  "Cropped to a square": "裁剪为正方形",
-  Upload: "上传",
   "Optional. Replaces the pixel logo": "可选。会替换像素标志",
   Members: "成员",
   "Every member gets the roster and the shared instructions in its prompt. A bot can be on one team at a time.":
@@ -53,7 +37,6 @@ export const teams: Record<string, string> = {
   "Added to every member's prompt. Only you edit them.": "会加入每位成员的提示词。只有你可以编辑。",
   "We handle the family's paperwork. Keep anything with an account number out of replies.":
     "我们负责处理家庭文书。请勿在回复中包含任何带账号的号码。",
-  "Delete team": "删除团队",
   "Create team": "创建团队",
 
   // 团队文件
@@ -63,19 +46,15 @@ export const teams: Record<string, string> = {
   "Team file with {{count}} bot copied": "已复制包含 {{count}} 个 Bot 的团队文件",
   "Team file with {{count}} bots copied": "已复制包含 {{count}} 个 Bot 的团队文件",
   "Added {{count}} bot": "已添加 {{count}} 个 Bot",
-  "Added {{count}} bots": "已添加 {{count}} 个 Bot",
   " and {{count}} team": "和 {{count}} 个团队",
   " and {{count}} teams": "和 {{count}} 个团队",
   "{{added}}. Routines arrive paused and skills need a review.": "{{added}}。例程会以暂停状态导入，技能需要审核。",
   "Share your bots and their teams at once. Chats, keys and each bot's host, folder, tool grants and connected apps stay behind. Imports only add bots and teams; a bot name already in use gets a number.":
     "一次性分享你的 Bot 及其团队。聊天、密钥以及每个 Bot 的主机、文件夹、工具授权和已连接应用都会保留在原处。导入只会添加 Bot 和团队；已存在的 Bot 名称会自动加编号。",
-  "Include memory": "包含记忆",
-  "MEMORY.md and topic files. Leave off when sharing with someone else.": "MEMORY.md 和主题文件。与他人分享时请关闭。",
   "Copy a team file": "复制团队文件",
   "{{bots}}{{teams}}, all but archived ones": "{{bots}}{{teams}}，不含已归档的",
   " on {{count}} {{teams}}": "，位于 {{count}} {{teams}}",
   "No bots to share yet": "还没有可分享的 Bot",
-  "Copying...": "正在复制…",
   "Team file to import": "要导入的团队文件",
   "Adding...": "正在添加…",
   "Add bots": "添加 Bot",
@@ -85,16 +64,12 @@ export const teams: Record<string, string> = {
   "Teams, {{tab}} open": "团队，当前打开 {{tab}}",
 
   // 例程概览
-  Routines: "例程",
   "Bot routines": "Bot 例程",
   "Scheduled work and webhooks for every bot on {{host}}.": "{{host}} 上每个 Bot 的定时任务和 Webhook。",
-  Overview: "概览",
   "{{count}} routines · {{enabled}} enabled · {{running}} running": "{{count}} 个例程 · {{enabled}} 个已启用 · {{running}} 个运行中",
   Scheduler: "调度器",
   "Find routines": "查找例程",
   "Bot name, routine name or prompt": "Bot 名称、例程名称或提示词",
-  Bot: "Bot",
-  "No matches": "无匹配",
   "No bots": "没有 Bot",
   "No bots or routines match this search.": "没有 Bot 或例程匹配此搜索。",
   "Create a bot on this host to give it scheduled work.": "在此主机上创建一个 Bot，为它安排定时工作。",
@@ -105,7 +80,6 @@ export const teams: Record<string, string> = {
   // 例程列表与运行历史
   "Each run starts a new chat under this bot with the routine's prompt, at the bot's mode. Runs missed by under 12 hours catch up once.":
     "每次运行都会以此 Bot 的模式、在它下面新建一个聊天，并带上例程的提示词。错过不足 12 小时的运行只补跑一次。",
-  "New routine": "新建例程",
   "No routines yet": "还没有例程",
   "Edit routine {{name}}": "编辑例程 {{name}}",
   "Untitled routine": "未命名例程",
@@ -114,16 +88,11 @@ export const teams: Record<string, string> = {
   "Edit routine": "编辑例程",
   "Pause routine": "暂停例程",
   "Resume routine": "恢复例程",
-  "Run now": "立即运行",
   "Starting...": "正在启动…",
   "Copy webhook URL": "复制 Webhook URL",
   "Delete routine": "删除例程",
-  "Delete \"{{name}}\"? This cannot be undone.": "删除“{{name}}”？此操作无法撤销。",
-  Activity: "活动",
-  Runs: "运行",
   "Next {{time}}": "下次 {{time}}",
   "last {{time}}": "上次 {{time}}",
-  "None yet": "暂无",
   Upcoming: "即将运行",
   "The next runs over the coming {{days}} days, in your device's time zone.": "未来 {{days}} 天内的后续运行，按你设备的时区显示。",
   "Nothing scheduled": "没有已安排的项目",
@@ -150,7 +119,6 @@ export const teams: Record<string, string> = {
   "Sent as the first message of each run": "作为每次运行的第一条消息发送",
   "Keep the prompt within 20,000 characters": "提示词请控制在 20,000 个字符以内",
   "What should the bot do each run?": "每次运行时 Bot 应该做什么？",
-  Cadence: "运行频率",
   "A run that is still working when the next is due is skipped. Calendar schedules follow the selected time zone, including daylight saving.":
     "下一次时间到时仍在运行的会被跳过。日历计划遵循所选时区，包括夏令时。",
   Repeats: "重复",
@@ -178,13 +146,11 @@ export const teams: Record<string, string> = {
   "Every run has its own chat. A results chat also gets a card for each run with how it went.":
     "每次运行都有自己的聊天。结果聊天还会为每次运行生成一张卡片，显示其执行情况。",
   "Post results to": "结果发布到",
-  "Create routine": "创建例程",
   "New webhook URL": "新的 Webhook URL",
   "The current URL stops working. Anything that calls it needs the new one.":
     "当前 URL 将停止工作。任何调用它的地方都需要改用新 URL。",
   Replace: "替换",
   "Webhook URL": "Webhook URL",
-  "Loading...": "加载中…",
   "New URL": "新 URL",
   "POST to it from this computer; the body reaches the bot as data, not instructions.":
     "从本机向它发送 POST；请求体会作为数据传给 Bot，而不是指令。",
@@ -195,7 +161,6 @@ export const teams: Record<string, string> = {
   "in {{count}}h": "{{count}} 小时后",
   "in {{count}}d": "{{count}} 天后",
   Paused: "已暂停",
-  Finished: "已结束",
   Active: "活动",
   "Never run": "从未运行",
   "Failed {{when}}: {{error}}": "{{when}} 失败：{{error}}",
@@ -207,18 +172,9 @@ export const teams: Record<string, string> = {
   "Today {{time}}": "今天 {{time}}",
   "Tomorrow {{time}}": "明天 {{time}}",
   "Yesterday {{time}}": "昨天 {{time}}",
-  Running: "运行中",
-  Done: "完成",
-  Stopped: "已停止",
   "Skipped, still working": "已跳过，仍在工作",
-  Missed: "已错过",
-  "on schedule": "按计划",
-  "run by you": "由你运行",
-  "from its webhook": "来自其 Webhook",
 
   // Inbox
-  Inbox: "收件箱",
-  "Everything waiting on your answer, across bots": "所有 Bot 中等待你回复的事项",
   "updated {{when}}": "更新于 {{when}}",
   "Couldn't refresh: {{error}}": "无法刷新：{{error}}",
   "Showing the last data from {{time}}.": "显示的是来自 {{time}} 的最后数据。",
@@ -236,7 +192,6 @@ export const teams: Record<string, string> = {
   Question: "问题",
   "Tasks needing attention": "需要注意的任务",
   "Decision gates": "决策门",
-  Failed: "失败",
   Blocked: "已阻塞",
   "Waiting for decision": "等待决策",
 

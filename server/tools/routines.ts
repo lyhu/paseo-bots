@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isBotActive } from "../../shared/bot";
 import { proposalReply } from "../../shared/proposals";
 import { describeSchedule, nextRun, ScheduleInput, scheduleFrom, upcomingRuns } from "../../shared/routines";
 import { createProposal } from "../proposals";
@@ -28,7 +29,7 @@ export const proposeRoutine = defineTool({
 
 async function ownRoutines(caller: ToolCaller) {
   const bot = await caller.host.bot(caller.bot.id);
-  if (!bot || bot.archived) throw new Error("This bot is no longer available.");
+  if (!isBotActive(bot)) throw new Error("This bot is no longer available.");
   return bot.routines;
 }
 

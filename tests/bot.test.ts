@@ -98,6 +98,7 @@ describe("promptSections", () => {
     const sections = promptSections(bot(), {
       memory: "likes tea",
       memoryPath: "/m/MEMORY.md",
+      memoryTopics: ["projects.md"],
       recentWork: ['- today 09:05 · "Inbox" · you said: "Done."'],
       playbooks: [],
       skills: [{ name: "pdf", description: "PDFs.", path: "/m/skills/pdf/SKILL.md" }],
@@ -112,6 +113,7 @@ describe("promptSections", () => {
     expect(sections[0]!.text).toBe("You are Email Manager, a personal bot running inside Paseo.\nRole: Inbox triage\nAbout: Triages the inbox.");
     expect(sections[1]!.text).toContain("BEGIN STANDING INSTRUCTIONS\nBe brief.");
     expect(sections[2]!.text).toContain("likes tea");
+    expect(sections[2]!.text).toContain("memory/projects.md");
     expect(sections[4]!.text).toContain('- pdf: PDFs. Read "/m/skills/pdf/SKILL.md"');
   });
 

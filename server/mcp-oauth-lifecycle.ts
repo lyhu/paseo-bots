@@ -1,5 +1,5 @@
 import type { PluginHookEvents, PluginServerContext } from "@getpaseo/plugin/server";
-import { BOT_LABEL, botMcpServers, toolGrants, type Bot, type Library } from "../shared/bot";
+import { BOT_LABEL, botMcpServers, isBotLocal, toolGrants, type Bot, type Library } from "../shared/bot";
 import type { BotsHost } from "./host";
 import type { McpOAuthProxy } from "./mcp-oauth-proxy";
 
@@ -33,7 +33,7 @@ export function registerMcpOAuthLifecycle(server: PluginServerContext, host: Bot
     if (!chat) return;
     const values = await host.values();
     const bot = values?.bots.find((entry) => entry.id === chat.botId);
-    if (!bot || bot.archived || bot.hostId || !values?.library || !allowsOAuthTool(bot, values.library, request)) return;
+    if (!isBotLocal(bot) || !values?.library || !allowsOAuthTool(bot, values.library, request)) return;
     await context.paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response: { behavior: "allow" } });
   });
 }

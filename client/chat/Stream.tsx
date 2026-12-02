@@ -20,7 +20,7 @@ import type { BotVoice } from "../../shared/bot";
 import { bookmarkMatchesRow, type MessageBookmark } from "../../shared/bookmarks";
 import { CONTENT_MAX_WIDTH, nativeTokens } from "../native";
 import { translate, useI18n, useT } from "../i18n";
-import { sentAttachments } from "../sent-attachments";
+import { sentAttachments } from "./session/outbox";
 import { canSpeak, speak, stopSpeaking } from "../speech";
 import { ui } from "../typography";
 import type { ChatState } from "../useChat";
@@ -49,6 +49,8 @@ export interface ChatStreamProps {
   chat: ChatState;
   api: PaseoApi | null;
   agentId: string | null;
+  /** The chat whose sent attachments the timeline can show. */
+  sessionKey: string;
   compact: boolean;
   platform: "ios" | "android" | "web";
   /** Bumps when Paseo's font sizes change, so rows re-render. */
@@ -75,7 +77,7 @@ function isTurnRunning(chat: ChatState): boolean {
   return chat.agent?.status === "running" || chat.agent?.status === "initializing";
 }
 
-export function ChatStream({ colors, chat, api, agentId, compact, platform, typeVersion, onOpenChat, onOpenBotChat, botId, voice, findOpen = false, onCloseFind, onUseDraft, onQuote, onBookmark, bookmarkedRows, revealBookmark, onRevealComplete }: ChatStreamProps) {
+export function ChatStream({ colors, chat, api, agentId, sessionKey, compact, platform, typeVersion, onOpenChat, onOpenBotChat, botId, voice, findOpen = false, onCloseFind, onUseDraft, onQuote, onBookmark, bookmarkedRows, revealBookmark, onRevealComplete }: ChatStreamProps) {
   const tr = useT();
   const { locale } = useI18n();
   const toast = useToast();
@@ -291,7 +293,7 @@ export function ChatStream({ colors, chat, api, agentId, compact, platform, type
       compact,
       cwd: cwd ?? undefined,
       attachmentsFor: (row) => {
-        const found = sentAttachments(row);
+        const found = sentAttachments(sessionKey, row);
         return found.length > 0 ? found : EMPTY_ATTACHMENTS;
       },
       openChat: onOpenChat,

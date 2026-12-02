@@ -21,7 +21,6 @@ export interface BotChatSnapshot {
   title: string | null;
   labels: Record<string, string>;
   archived: boolean;
-  status: string;
   busy: boolean;
   state: BotChatState;
   pendingPermission: boolean;
@@ -68,7 +67,6 @@ export async function inspectBotChat(
     title: agent.title ?? null,
     labels,
     archived: Boolean(agent.archivedAt),
-    status,
     busy,
     state: pendingPermission ? "permission" : busy ? "running" : status === "error" ? "error" : "idle",
     pendingPermission,

@@ -71,7 +71,7 @@ Bots can do the setting up too. Ask one in a chat, for example "Create a researc
 
 Applying or dismissing a proposal notifies the chat that proposed it, so the bot can continue. Changes are confirmed only after saving succeeds; notifications wait while the bot is working or needs permission. If notification fails, **Retry notification** sends the saved decision without applying it again.
 
-Use **Pin to top** in a bot's menu for quick access. The same action on a chat puts it in the **Pinned** section. **Find bots…** filters the bot list; **Bot list options** controls archived bots and chat order. Threads stay nested beneath bots inside the single **Bots** sidebar entry. Existing conversations remain accessible, and older visible workspaces keep their original visibility. Command Center also offers **Open Bots** and **New bot**.
+Use **Pin to top** in a bot's menu for quick access; the same menu also has **Duplicate**, **Move up**, **Move down**, **Copy bot ID**, **Export**, **Archive** and **Delete**. The same pin action on a chat puts it in the **Pinned** section. **Find bots…** filters the bot list; **Bot list options** controls archived bots and chat order. Threads stay nested beneath bots inside the single **Bots** sidebar entry. Existing conversations remain accessible, and older visible workspaces keep their original visibility. Command Center also offers **Open Bots** and **New bot**.
 
 The chat menu also offers **Copy transcript**, **Copy path**, **Copy chat ID** and **Archive**.
 
@@ -102,13 +102,13 @@ The memory panel shows how much enters each chat: up to 200 lines or 24 KB of `M
 
 Bots can propose routines too: ask in a chat, then press **Create routine** on the card. A webhook routine's URL is under **Copy webhook URL** in its menu; `POST` to it from this computer.
 
-For an overview across bots on the current host, open **Bot list options** beside the Bots list heading, then **Manage routines**. It includes search, pause/resume, manual runs and run history. Cron routines can use an explicit IANA time zone; otherwise they follow the host's time zone. Interval routines retain their cadence across restarts. Scheduled and manual triggers skip a routine while an earlier run is working or waiting for permission; webhooks allow up to three unfinished runs.
+For an overview across bots on the current host, open **Bot list options** beside the Bots list heading, then **Manage routines**. It includes search, pause/resume, manual runs and run history. Cron routines can use an explicit IANA time zone; otherwise they follow the host's time zone. Interval routines retain their cadence across restarts. Scheduled and manual triggers skip a routine while an earlier run is working or waiting for permission; webhooks allow up to three unfinished runs and accept at most 10 calls a minute. Send an `Idempotency-Key` header with a webhook call to make retries safe: the same key and body return the existing run, different content for the same key is rejected, and calls without a key always start a new run.
 
 Routines run on the host that stores the bot and are unavailable when that bot targets another host. The daemon must remain running, but an open Bots screen is not required. Unattended startup uses the installed `paseo` CLI, which must be available on the daemon's `PATH`.
 
 Ask a bot to list its routines and recent runs, run a routine now, or stop an active run. The `list_routines`, `run_routine` and `cancel_routine_run` tools operate on that bot's routines. Stopping a run keeps its conversation and history, leaves its schedule unchanged, and cannot undo actions already completed.
 
-You can also open **Activity → Runs** in a bot's routines and press **Stop** for an active run. The same control is available from the routines overview. If interruption fails, the run stays visible with **Retry stop**; a run that finishes during the request keeps its actual outcome.
+You can also open the bot's **Automation → Routines** settings, press **Runs**, and press **Stop** for an active run. The same control is available from the routines overview. If interruption fails, the run stays visible with **Retry stop**; a run that finishes during the request keeps its actual outcome.
 
 ### Interactive chat
 

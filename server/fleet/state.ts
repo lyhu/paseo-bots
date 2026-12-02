@@ -1,6 +1,5 @@
 import { join } from "node:path";
-import { z } from "zod";
-import { FleetStateSchema, type FleetBinding, type FleetState } from "../../shared/fleet";
+import { FleetStateSchema, fleetAddressKey, sameFleetAddress, type FleetAddress, type FleetBinding, type FleetState } from "../../shared/fleet";
 import { pluginDataPath } from "../bot-home";
 import { DocumentStore, readJsonDocument, writeJsonDocument } from "../document-store";
 
@@ -36,7 +35,7 @@ export class FleetStateStore {
   put(binding: FleetBinding): Promise<void> {
     return this.document.change((state) => {
       state.bindings = [
-        ...state.bindings.filter((entry) => !sameAddress(entry, binding)),
+        ...state.bindings.filter((entry) => !sameFleetAddress(entry, binding)),
         binding,
       ];
     });
@@ -45,14 +44,14 @@ export class FleetStateStore {
   putMany(bindings: FleetBinding[]): Promise<void> {
     if (bindings.length === 0) return Promise.resolve();
     return this.document.change((state) => {
-      const keys = new Set(bindings.map(addressKey));
-      state.bindings = [...state.bindings.filter((entry) => !keys.has(addressKey(entry))), ...bindings];
+      const keys = new Set(bindings.map(fleetAddressKey));
+      state.bindings = [...state.bindings.filter((entry) => !keys.has(fleetAddressKey(entry))), ...bindings];
     });
   }
 
   /** A receipt for one resource, if it was recorded. Read-only. */
-  find(address: { projectKey: string; environment: string; serverId: string; kind: FleetBinding["kind"]; key: string }): Promise<FleetBinding | null> {
-    return this.document.readQueued((state) => state.bindings.find((entry) => matches(entry, address)) ?? null);
+  find(address: FleetAddress): Promise<FleetBinding | null> {
+    return this.document.readQueued((state) => state.bindings.find((entry) => sameFleetAddress(entry, address)) ?? null);
   }
 
   /** All receipts. Read-only. */
@@ -60,18 +59,3 @@ export class FleetStateStore {
     return this.document.readQueued((state) => [...state.bindings]);
   }
 }
-
-function addressKey(entry: { projectKey: string; environment: string; serverId: string; kind: string; key: string }): string {
-  return [entry.projectKey, entry.environment, entry.serverId, entry.kind, entry.key].join("\0");
-}
-
-function sameAddress(left: { projectKey: string; environment: string; serverId: string; kind: string; key: string }, right: { projectKey: string; environment: string; serverId: string; kind: string; key: string }): boolean {
-  return addressKey(left) === addressKey(right);
-}
-
-function matches(entry: FleetBinding, address: { projectKey: string; environment: string; serverId: string; kind: string; key: string }): boolean {
-  return sameAddress(entry, address);
-}
-
-/** The schema version written alongside receipts, for a future migration. */
-export const FLEET_STATE_VERSION = z.literal(1);

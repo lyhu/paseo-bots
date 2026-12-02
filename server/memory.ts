@@ -24,7 +24,8 @@ async function readText(path: string): Promise<string> {
   return (await readRegularText(path, MAX_MEMORY_FILE_BYTES)) ?? "";
 }
 
-async function topicNames(botId: string): Promise<string[]> {
+/** Topic file names under memory/ (not MEMORY.md, not the daily log). */
+export async function memoryTopicNames(botId: string): Promise<string[]> {
   const directory = join(botDataPath(botId), "memory");
   const info = await lstat(directory).catch((error: unknown) => { if (missingFile(error)) return null; throw error; });
   if (!info) return [];
@@ -51,7 +52,7 @@ export async function listMemory(botId: string) {
   const files: { name: string; bytes: number; lines: number; topic: boolean }[] = [];
   const main = await readText(memoryFilePath(botId, MAIN_MEMORY));
   files.push({ name: MAIN_MEMORY, bytes: Buffer.byteLength(main, "utf8"), lines: main ? main.split("\n").length : 0, topic: false });
-    for (const name of await topicNames(botId)) {
+    for (const name of await memoryTopicNames(botId)) {
       const path = memoryFilePath(botId, name);
       const text = await readText(path);
       files.push({ name, bytes: Buffer.byteLength(text, "utf8"), lines: text.split("\n").length, topic: true });
@@ -131,7 +132,7 @@ export async function recentLogEntries(botId: string, days: number, now = new Da
 /** Every memory file with its text, as the bot sees the paths: MEMORY.md, memory/<topic>.md and memory/log/<day>.md. */
 export async function memoryTexts(botId: string): Promise<{ path: string; text: string }[]> {
   const files = [{ path: MAIN_MEMORY, text: await readText(memoryFilePath(botId, MAIN_MEMORY)) }];
-  for (const name of await topicNames(botId)) files.push({ path: `memory/${name}`, text: await readText(memoryFilePath(botId, name)) });
+  for (const name of await memoryTopicNames(botId)) files.push({ path: `memory/${name}`, text: await readText(memoryFilePath(botId, name)) });
   for (const { day } of (await listLogDays(botId)).days) files.push({ path: `memory/log/${day}.md`, text: await readText(logPath(botId, day)) });
   return files.filter((file) => file.text);
 }

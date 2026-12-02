@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { MCP_NAME, RESERVED_MCP_NAMES, type McpServerConfig } from "../shared/bot";
+import { MCP_NAME, RESERVED_MCP_NAMES, isBotLocal, type LibraryMcpServer, type McpServerConfig } from "../shared/bot";
 import type { BotsHost } from "./host";
 import { McpOAuth, OAuthNotice } from "./mcp-oauth";
 import { rewriteSseEndpoints } from "./mcp-sse";
@@ -9,6 +9,13 @@ import { readBody, type Relay } from "./relay";
 const PREFIX = "/mcp-oauth/proxy/";
 const MAX_RESPONSE = 20 * 1024 * 1024;
 const MAX_REQUEST = 5 * 1024 * 1024;
+
+/** The bot chat a proxy credential is scoped to; `["probe","probe"]` tests a server before it is enabled. */
+type ProxySubject = readonly [botId: string, agentId: string];
+
+function subjectValue(subject: ProxySubject): string {
+  return JSON.stringify(subject);
+}
 
 function reply(response: ServerResponse, status: number, message: string): void {
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
@@ -28,9 +35,9 @@ export class McpOAuthProxy {
   async mount(serverId: string, botId: string, agentId: string): Promise<McpServerConfig> {
     if (this.stopped) throw new OAuthNotice("The plugin is stopping.");
     const server = await this.oauth.server(serverId);
-    const subject = JSON.stringify([botId, agentId]);
+    const subject: ProxySubject = [botId, agentId];
     const parts = [serverId, botId, agentId].map(encodeURIComponent).join("/");
-    const token = await this.oauth.proxyToken(serverId, subject);
+    const token = await this.oauth.proxyToken(serverId, subjectValue(subject));
     if (this.stopped) throw new OAuthNotice("The plugin is stopping.");
     const port = await this.relay.start();
     if (this.stopped) throw new OAuthNotice("The plugin is stopping.");
@@ -41,7 +48,7 @@ export class McpOAuthProxy {
     const values = await this.host.values();
     if (!values) throw new OAuthNotice("Bot settings are unavailable. Try again when they have loaded.");
     const bot = values.bots.find((entry) => entry.id === botId);
-    if (!bot || bot.archived || bot.hostId) return {};
+    if (!isBotLocal(bot)) return {};
     const result: Record<string, McpServerConfig> = {};
     for (const server of values.library?.mcpServers ?? []) {
       if (server.enabled && MCP_NAME.test(server.name) && !RESERVED_MCP_NAMES.includes(server.name) && bot.mcpServerIds.includes(server.id) && server.config.type !== "stdio" && server.config.oauth) result[server.name] = await this.mount(server.id, botId, agentId);
@@ -70,22 +77,20 @@ export class McpOAuthProxy {
     if (parts.length !== 3 || parts.some((part) => !part || part.length > 600)) { reply(response, 404, "Unknown MCP connection."); return true; }
     let serverId: string, botId: string, agentId: string;
     try { [serverId, botId, agentId] = parts.map(decodeURIComponent) as [string, string, string]; } catch { reply(response, 400, "Invalid MCP connection."); return true; }
-    const subject = JSON.stringify([botId, agentId]);
+    const subject: ProxySubject = [botId, agentId];
+    const key = subjectValue(subject);
     try {
-      if (!await this.oauth.verifyProxyToken(serverId, subject, request.headers.authorization)) { reply(response, 401, "Unauthorized MCP connection."); return true; }
+      if (!await this.oauth.verifyProxyToken(serverId, key, request.headers.authorization)) { reply(response, 401, "Unauthorized MCP connection."); return true; }
       const server = await this.oauth.server(serverId);
       // A probe has a separate credential and can test a server before it is enabled.
-      if (botId !== "probe" || agentId !== "probe") {
-        const bot = await this.host.bot(botId);
-        if (!bot || bot.archived || bot.hostId || !bot.mcpServerIds.includes(serverId) || !server.enabled) { reply(response, 403, "This bot no longer has access to this MCP server."); return true; }
-      }
+      if (!await this.botCanUse(subject, serverId, server)) { reply(response, 403, "This bot no longer has access to this MCP server."); return true; }
       if (!["GET", "POST", "DELETE"].includes(request.method ?? "")) { response.writeHead(405, { allow: "GET, POST, DELETE" }).end(); return true; }
       const local = new URL(request.url!, `http://127.0.0.1:${request.socket.localPort}`);
       let target = server.config.url;
       if (local.search) {
         const endpoint = local.searchParams.get("endpoint");
         const signature = local.searchParams.get("signature");
-        if (server.config.type !== "sse" || !endpoint || !signature || new URL(endpoint).origin !== new URL(target).origin || !await this.oauth.verifyProxyToken(serverId, `${subject}:${endpoint}`, `Bearer ${signature}`)) throw new OAuthNotice("Invalid SSE message endpoint.");
+        if (server.config.type !== "sse" || !endpoint || !signature || new URL(endpoint).origin !== new URL(target).origin || !await this.oauth.verifyProxyToken(serverId, `${key}:${endpoint}`, `Bearer ${signature}`)) throw new OAuthNotice("Invalid SSE message endpoint.");
         target = endpoint;
       }
       await this.forward(request, response, serverId, subject, server.config, target, local.origin + local.pathname);
@@ -96,7 +101,16 @@ export class McpOAuthProxy {
     return true;
   }
 
-  private async forward(request: IncomingMessage, response: ServerResponse, id: string, subject: string, config: Exclude<McpServerConfig, { type: "stdio" }>, target: string, localUrl: string): Promise<void> {
+  /** Whether the subject still has access to this server; probes check a server before it is enabled. */
+  private async botCanUse(subject: ProxySubject, serverId: string, server?: LibraryMcpServer): Promise<boolean> {
+    if (subject[0] === "probe" && subject[1] === "probe") return true;
+    const bot = await this.host.bot(subject[0]);
+    if (!isBotLocal(bot) || !bot.mcpServerIds.includes(serverId)) return false;
+    const config = server ?? await this.oauth.server(serverId);
+    return config.enabled;
+  }
+
+  private async forward(request: IncomingMessage, response: ServerResponse, id: string, subject: ProxySubject, config: Exclude<McpServerConfig, { type: "stdio" }>, target: string, localUrl: string): Promise<void> {
     if (this.stopped) { reply(response, 503, "The plugin is stopping."); return; }
     const controller = new AbortController();
     this.requests.set(controller, id);
@@ -116,14 +130,10 @@ export class McpOAuthProxy {
       for (const name of ["accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"]) {
         const value = request.headers[name]; if (typeof value === "string") headers.set(name, value);
       }
+      const key = subjectValue(subject);
       const send = async (token: string) => {
-        if (!await this.oauth.verifyProxyToken(id, subject, request.headers.authorization)) throw new OAuthNotice("This MCP connection was disconnected or changed. Reopen the chat.");
-        const [botId, agentId] = JSON.parse(subject) as [string, string];
-        if (botId !== "probe" || agentId !== "probe") {
-          const current = await this.oauth.server(id);
-          const bot = await this.host.bot(botId);
-          if (!bot || bot.archived || bot.hostId || !bot.mcpServerIds.includes(id) || !current.enabled) throw new OAuthNotice("This bot no longer has access to this MCP server.");
-        }
+        if (!await this.oauth.verifyProxyToken(id, key, request.headers.authorization)) throw new OAuthNotice("This MCP connection was disconnected or changed. Reopen the chat.");
+        if (!await this.botCanUse(subject, id)) throw new OAuthNotice("This bot no longer has access to this MCP server.");
         headers.set("Authorization", `Bearer ${token}`);
         // Never forward credentials through a redirect, even if the destination shares an origin.
         return fetch(target, { method: request.method, headers, body, redirect: "error", signal: controller.signal });
@@ -145,7 +155,7 @@ export class McpOAuthProxy {
         const rewrite = async (data: string) => {
           const endpoint = new URL(data, config.url);
           if (endpoint.origin !== new URL(config.url).origin || endpoint.username || endpoint.password || endpoint.hash) throw new OAuthNotice("The SSE server returned an unsafe message endpoint.");
-          const signature = await this.oauth.proxyEndpointToken(id, subject, endpoint.href, request.headers.authorization, config);
+          const signature = await this.oauth.proxyEndpointToken(id, key, endpoint.href, request.headers.authorization, config);
           return `${localUrl}?endpoint=${encodeURIComponent(endpoint.href)}&signature=${signature}`;
         };
         for await (const chunk of rewriteSseEndpoints(upstream.body, rewrite)) {

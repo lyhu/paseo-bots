@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { BOT_LABEL } from "../shared/bot";
+import { BOT_LABEL, isBotActive } from "../shared/bot";
 import {
   INTERACTION_CARD, INTERACTION_DATA_BYTES, InteractionIdSchema, InteractionSchema, InteractionSpecSchema,
   interactionGetRpc, interactionReplyText, interactionRespondRpc, interactionRestoreRpc, responseSignature,
@@ -194,7 +194,7 @@ export class InteractionStore {
 
       const paseo = host.requirePaseo();
       const bot = await host.bot(card.botId);
-      if (!bot || bot.archived) throw new Error("This bot is no longer available. You can still copy the card's content.");
+      if (!isBotActive(bot)) throw new Error("This bot is no longer available. You can still copy the card's content.");
       const agent = paseo.agents.ref(agentId);
       const chat = await inspectBotChat(paseo, agentId, {
         access: { kind: "owner", botId: card.botId },

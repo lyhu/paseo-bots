@@ -12,15 +12,9 @@ import { teams } from "./zh/teams";
 export type { Translate, TranslateValues } from "../../shared/translate";
 export { formatRelativeTime } from "./format";
 
-export const zhResources: Record<string, string> = {
-  ...common,
-  ...shell,
-  ...menus,
-  ...botPanel,
-  ...chat,
-  ...library,
-  ...teams,
-};
+export const zhModules = { common, shell, menus, botPanel, chat, library, teams };
+
+export const zhResources: Record<string, string> = Object.assign({}, common, shell, menus, botPanel, chat, library, teams);
 
 const enMessages = {
   screens: {
