@@ -96,11 +96,14 @@ export async function listPendingWork(host: BotsHost, botId?: string): Promise<P
     console.error("paseo-bots: could not read pending interactive cards", error);
   }
 
-  const only = <T extends { botId: string }>(records: readonly T[]): T[] => botId ? records.filter((record) => record.botId === botId) : [...records];
+  // Proposals and cards whose bot was deleted have nowhere to go: opening one
+  // would target a chat the sidebar no longer shows, so they are left out.
+  const known = new Set(bots.map((bot) => bot.id));
+  const keep = <T extends { botId: string }>(records: readonly T[]): T[] => records.filter((record) => known.has(record.botId) && (!botId || record.botId === botId));
   return {
     generatedAt,
     coverage: { permissions: permissions.ok, proposals: proposalsOk, interactions: interactionsOk },
     remoteSkipped,
-    items: pendingItems({ permissions: permissions.items, proposals: only(proposals), interactions: only(cards) }),
+    items: pendingItems({ permissions: permissions.items, proposals: keep(proposals), interactions: keep(cards) }),
   };
 }

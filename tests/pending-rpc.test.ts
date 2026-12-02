@@ -117,6 +117,17 @@ describe("pending list RPC data", () => {
     expect(result.items.map((item) => item.kind).sort()).toEqual(["interaction", "permission"]);
   });
 
+  it("leaves out proposals and cards of a bot that is no longer installed", async () => {
+    const host = fakeHost([makeBot({ id: "bot-1" })]);
+    host.attach(fakePaseo({ "bot-1": [] }));
+    await writeProposals([proposalRecord("p-aaaaaaaaaa", "bot-1"), proposalRecord("p-cccccccccc", "bot-gone")]);
+    await writeInteraction(interactionCard("i-123456789012345678901234", "bot-gone", "chat-card"));
+
+    const result = await listPendingWork(host);
+    expect(result.coverage).toEqual({ permissions: true, proposals: true, interactions: true });
+    expect(result.items.map((item) => `${item.botId}:${item.requestId}`)).toEqual(["bot-1:p-aaaaaaaaaa"]);
+  });
+
   it("filters by bot id without reading other bots' chats", async () => {
     const host = fakeHost([makeBot({ id: "bot-1" }), makeBot({ id: "bot-2" })]);
     const list = vi.fn(async (options: { filter: { labels: Record<string, string> } }) => ({
