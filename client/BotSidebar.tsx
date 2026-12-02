@@ -200,7 +200,7 @@ function Footer({ colors, onNewBot, onTeamMap, onPending }: { colors: Colors; on
           New bot
         </Text>
       </Pressable>
-      <FooterIconButton colors={colors} icon="Inbox" label="Pending" onPress={onPending} />
+      <FooterIconButton colors={colors} icon="Inbox" label="Inbox" text="Inbox" hint="Everything waiting on your answer, across bots" onPress={onPending} />
       <FooterIconButton colors={colors} icon="Network" label="Team map" onPress={onTeamMap} />
       <FooterIconButton colors={colors} icon="Blocks" label="Skills & Tools" onPress={() => openLibrary()} />
     </View>
@@ -208,21 +208,22 @@ function Footer({ colors, onNewBot, onTeamMap, onPending }: { colors: Colors; on
 }
 
 /** The sidebar footer's trailing icon buttons (Paseo's host, import and settings buttons): 32 box, 16pt icon. */
-function FooterIconButton({ colors, icon, label, onPress }: { colors: Colors; icon: string; label: string; onPress(): void }) {
+function FooterIconButton({ colors, icon, label, text, hint, onPress }: { colors: Colors; icon: string; label: string; text?: string; hint?: string; onPress(): void }) {
   const { hovered, hoverProps } = useHover();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      {...tooltip(label)}
+      {...tooltip(hint ?? label)}
       onPress={onPress}
       {...hoverProps}
       style={({ pressed }) => [
-        { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: pressed ? colors.surface2 : hovered ? colors.surface1 : "transparent" },
+        { height: 32, minWidth: 32, borderRadius: 8, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: text ? 8 : 0, backgroundColor: pressed ? colors.surface2 : hovered ? colors.surface1 : "transparent" },
         noSelect,
       ]}
     >
       <Icon name={icon} size={16} color={hovered ? colors.foreground : colors.foregroundMuted} />
+      {text ? <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: ui(12), color: hovered ? colors.foreground : colors.foregroundMuted }}>{text}</Text> : null}
     </Pressable>
   );
 }
