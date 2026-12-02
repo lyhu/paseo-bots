@@ -18,6 +18,8 @@ import { accounts, appTools, catalog, connect, disconnect, removeKey, renameAcco
 import { BotsHost } from "./server/host";
 import { registerInteractions } from "./server/interactions";
 import { listPendingWork } from "./server/pending";
+import { registerTaskRpc } from "./server/task-rpc";
+import { startTaskRuntime } from "./server/task-runtime";
 import { registerHandoffs } from "./server/handoffs";
 import { connectSchedulerHost } from "./server/connection";
 import { Relay } from "./server/relay";
@@ -103,6 +105,8 @@ export default function contribute(server: PluginServerContext) {
   const oauthProxy = new McpOAuthProxy(host, relay, oauth);
   registerMcpOAuthLifecycle(server, host, oauthProxy);
   void relay.start().catch((error: unknown) => console.error("paseo-bots: couldn't start the relay", error));
+  // Settles dispatches whose worker chat ended without a report.
+  const stopTaskRuntime = startTaskRuntime(host);
   const scheduler = new RoutineScheduler(host, relay);
   const journal = new MemoryJournal();
   const commands = new CommandAllowlist();
@@ -174,6 +178,7 @@ export default function contribute(server: PluginServerContext) {
     attach(context);
     return listPendingWork(host, botId);
   });
+  registerTaskRpc(server, host, relay, attach);
   server.handle(proposalAcceptRpc, ({ id }, context) => { attach(context); return acceptProposal(id, host); });
   server.handle(proposalDismissRpc, async ({ id }, context) => { attach(context); return { proposal: await dismissProposal(id, host) }; });
   server.handle(routineStatusRpc, (_input, context) => {
@@ -229,6 +234,7 @@ export default function contribute(server: PluginServerContext) {
     await stopProposalNotifications();
     await scheduler.stop();
     await disconnectSchedulerHost();
+    stopTaskRuntime();
     relay.stop();
   };
 }

@@ -11,6 +11,7 @@ import {
 import { pluginDataPath } from "./bot-home";
 import type { BotsHost } from "./host";
 import type { PaseoApi } from "./paseo";
+import { taskStore, tasksEnabled } from "./tasks";
 import { ensureRealDirectory, readRegularText } from "./files";
 
 /** Durable card state is separate from the timeline, which is a projection that can be republished. */
@@ -116,7 +117,7 @@ export class InteractionStore {
       const active = records.filter((card): card is Interaction => !!card && (card.status === "pending" || card.status === "submitting"));
       if (active.filter((card) => card.agentId === input.agentId).length >= 20) throw new Error("This chat already has 20 unanswered cards. Wait for the user to answer or dismiss them.");
       if (active.length >= 2000) throw new Error("There are too many unanswered cards. Dismiss old cards before creating more.");
-      const card: Interaction = { id, botId: input.botId, agentId: input.agentId, spec, status: "pending", response: null, createdAt: new Date().toISOString(), resolvedAt: null, error: null };
+      const card: Interaction = { id, botId: input.botId, agentId: input.agentId, ...(input.key ? { key: input.key } : {}), spec, status: "pending", response: null, createdAt: new Date().toISOString(), resolvedAt: null, error: null };
       await this.write(card);
       try { await this.publish(card, paseo); }
       catch (error) { await rm(this.path(id), { force: true }); throw error; }
@@ -203,23 +204,64 @@ export class InteractionStore {
       card = { ...card, status: "submitting", response, error: null };
       await this.write(card);
       await this.publishQuietly(card, paseo);
-      try {
-        await agent.send(interactionReplyText(card, response), { messageId: `bots-card-${card.id}`, activeTurnBehavior: "steer" });
-      } catch (error) {
-        const code = (error as { code?: unknown } | null)?.code;
-        const message = error instanceof Error ? error.message : String(error);
-        card = { ...card, error: code === "agent_request_outcome_unknown" || message.includes("agent_request_outcome_unknown")
-          ? "Paseo received the response, but delivery could not be confirmed. Check this chat before taking further action. Retrying keeps the same answer and will not send a duplicate."
-          : message.slice(0, 1000) || "The answer could not be delivered. Retry when the host reconnects." };
-        await this.write(card);
-        await this.publishQuietly(card, paseo);
-        throw error;
+      // A task gate's worker attempt was already abandoned. Sending the answer
+      // back would wake that old chat; the coordinator dispatches a new attempt
+      // with the decision instead.
+      if (!card.key?.startsWith("task-gate-")) {
+        try {
+          await agent.send(interactionReplyText(card, response), { messageId: `bots-card-${card.id}`, activeTurnBehavior: "steer" });
+        } catch (error) {
+          const code = (error as { code?: unknown } | null)?.code;
+          const message = error instanceof Error ? error.message : String(error);
+          card = { ...card, error: code === "agent_request_outcome_unknown" || message.includes("agent_request_outcome_unknown")
+            ? "Paseo received the response, but delivery could not be confirmed. Check this chat before taking further action. Retrying keeps the same answer and will not send a duplicate."
+            : message.slice(0, 1000) || "The answer could not be delivered. Retry when the host reconnects." };
+          await this.write(card);
+          await this.publishQuietly(card, paseo);
+          throw error;
+        }
       }
       card = { ...card, status: response.action === "dismiss" ? "dismissed" : "answered", resolvedAt: new Date().toISOString(), error: null };
       await this.write(card);
       await this.publishQuietly(card, paseo);
+      await this.resolveGatesFor(card, response);
       return card;
     });
+  }
+
+  /**
+   * A task gate is a card plus a task: answering the card must also settle the
+   * gate, or the task stays waiting forever. The card is already persisted, so a
+   * failure here is logged and never turns a successful answer into an error.
+   */
+  private async resolveGatesFor(card: Interaction, response: InteractionResponse): Promise<void> {
+    if (!tasksEnabled()) return;
+    try {
+      const text = response.text.trim();
+      // Choices arrive as option ids; the task record must carry what the user saw.
+      let selected: string;
+      if (card.spec.kind === "choice") {
+        const options = card.spec.options;
+        selected = response.selected.map((id) => options.find((option) => option.id === id)?.label ?? id).join(", ");
+      } else {
+        selected = response.selected.join(", ");
+      }
+      const value = (response.action === "dismiss" ? "dismissed" : text || selected || response.action).slice(0, 2000);
+      const note = text ? response.text.slice(0, 4000) : null;
+      const tasks = await taskStore().list();
+      for (const task of tasks) {
+        for (const gate of task.gates) {
+          if (gate.status !== "pending" || gate.interactionId !== card.id) continue;
+          try {
+            await taskStore().resolveGate({ gateId: gate.gateId, value, note, by: "user" });
+          } catch (error) {
+            console.error(`paseo-bots: could not resolve gate ${gate.gateId} after its card was answered`, error);
+          }
+        }
+      }
+    } catch (error) {
+      console.error("paseo-bots: could not look up task gates for an answered card", error);
+    }
   }
 }
 

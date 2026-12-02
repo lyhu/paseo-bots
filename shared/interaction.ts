@@ -71,6 +71,8 @@ export const InteractionSchema = z.object({
   id: InteractionIdSchema,
   botId: z.string().min(1).max(200),
   agentId: z.string().min(1).max(200),
+  /** The caller's idempotency key, kept so a task gate can recognise its own card. */
+  key: z.string().max(300).optional(),
   spec: InteractionSpecSchema,
   status: z.enum(["pending", "submitting", "answered", "dismissed"]),
   response: InteractionResponseSchema.nullable(),

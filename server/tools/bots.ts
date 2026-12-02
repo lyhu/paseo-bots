@@ -5,10 +5,13 @@ import { foldText, lastTurn } from "../../shared/activity";
 import { BOT_LABEL } from "../../shared/bot";
 import { ASKED_BY_LABEL, ASKED_IN_LABEL, ASK_NOTIFY_LABEL, HANDOFF_REQUEST_METADATA, type HandoffCard } from "../../shared/handoff";
 import { newUuid } from "../../shared/uuid";
+import { TASK_ID_PATTERN, TASK_WORKER_LABEL } from "../../shared/tasks";
 import { startChat } from "../chats";
 import { Delegations, delegationKey, followupMessageId } from "../delegations";
 import { publishHandoff } from "../handoffs";
+import { taskStore, tasksEnabled } from "../tasks";
 import { defineTool, type ToolCaller } from "./mcp";
+import { dispatchTask } from "./tasks";
 
 // Other bots on this host: who they are, so a bot can hand work to the right one.
 
@@ -101,27 +104,32 @@ function describeChat(chat: ChatState, who: string, chatId: string): string {
   }
 }
 
-/** Bots answering another bot don't ask further, so requests can't loop. */
+/** Bots answering another bot don't ask further, and a dispatched worker must not fan out again. */
 async function mayAsk({ bot, agentId, host }: ToolCaller): Promise<boolean> {
   if (bot.contactBots === "off") return false;
   const chat = await host.chatOf(agentId);
-  return !chat?.labels[ASKED_BY_LABEL];
+  if (chat?.labels[ASKED_BY_LABEL]) return false;
+  // Only the task feature marks workers; after it is turned off, old worker
+  // chats behave like any other bot chat again.
+  if (tasksEnabled() && chat?.labels[TASK_WORKER_LABEL]) return false;
+  return true;
 }
 
 export const askBot = defineTool({
   name: "ask_bot",
   description:
-    "Ask another bot on this Paseo for help. It works with its own tools and settings and its answer comes back here. Omit chat_id to start a new chat; pass an earlier ask_bot chat_id to continue that conversation with its existing context. Use list_bots to see who does what. Supply a request_key to make a retry safe: the same key and message are checked against this host instead of dispatching the other bot twice.",
+    "Ask another bot on this Paseo for help. It works with its own tools and settings and its answer comes back here. Omit chat_id to start a new chat; pass an earlier ask_bot chat_id to continue that conversation with its existing context. Use list_bots to see who does what. Supply a request_key to make a retry safe: the same key and message are checked against this host instead of dispatching the other bot twice. Pass task_id to dispatch an existing task through the task channel instead.",
   input: z.object({
     bot: z.string().min(1).max(100).describe("The other bot's name or id."),
     message: z.string().min(1).max(20_000).describe("What you need, written so the other bot can act on it without this chat."),
     chat_id: z.string().trim().min(1).max(100).optional().describe("Continue an existing chat your bot started with ask_bot for this bot, preserving its conversation. Omit for a new task."),
     request_key: z.string().trim().min(1).max(300).optional().describe("A stable key for this request. Reuse it exactly when retrying a lost response; choose a new key only for a new request."),
+    task_id: z.string().regex(TASK_ID_PATTERN).optional().describe("Dispatch an existing task through the task channel instead of a plain ask. The task's target bot must be the one named here."),
     wait: z.boolean().optional().describe("Wait up to about 50 seconds for the answer (the default). With false, return at once and use check_chat later."),
     notify: z.boolean().optional().describe("Send a completion update to this chat when the other bot finishes (default true), including after the wait times out. Set false to check manually."),
   }),
   available: mayAsk,
-  async run({ bot: wanted, message, chat_id: existingChatId, request_key, wait = true, notify = true }, caller) {
+  async run({ bot: wanted, message, chat_id: existingChatId, request_key, task_id, wait = true, notify = true }, caller) {
     const { bot, host, relay } = caller;
     const others = (await host.bots()).filter((entry) => entry.id !== bot.id && !entry.archived);
     const key = wanted.trim().toLowerCase();
@@ -131,6 +139,7 @@ export const askBot = defineTool({
     const target = exact ?? named[0];
     if (!target) throw new Error(others.length ? `There's no other bot called "${wanted}". Ask one of: ${others.map((entry) => entry.name).join(", ")}.` : "There are no other bots to ask.");
     if (target.hostId) throw new Error("This bot runs on another host. Bot handoffs are available only on this Paseo host.");
+    if (task_id) return dispatchTask(caller, task_id, { expectedTargetId: target.id, note: message });
     const paseo = host.requirePaseo();
     const delegations = new Delegations();
     const digest = createHash("sha256").update(message).digest("hex");
@@ -210,6 +219,15 @@ export const checkChat = defineTool({
       chat = await readChat(paseo, chatId.trim(), bot.id);
     }
     const who = owner === bot.id ? "You" : ((await host.bot(owner ?? ""))?.name ?? "The other bot");
-    return `"${chat.title}": ${describeChat(chat, who, chatId.trim())}`;
+    const text = `"${chat.title}": ${describeChat(chat, who, chatId.trim())}`;
+    if (!tasksEnabled()) return text;
+    try {
+      const related = (await taskStore().list()).find((task) => task.attempts.some((attempt) => attempt.agentId === chatId.trim()));
+      if (!related) return text;
+      const attempt = related.attempts.find((candidate) => candidate.agentId === chatId.trim());
+      return `${text} Task ${related.taskId}: ${related.status}${attempt ? ` (dispatch ${attempt.dispatchId}, ${attempt.state})` : ""}.`;
+    } catch {
+      return text;
+    }
   },
 });

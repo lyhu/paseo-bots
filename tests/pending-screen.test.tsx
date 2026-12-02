@@ -5,9 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PendingScreen } from "../client/PendingScreen";
 import type { Bot } from "../shared/bot";
 import type { PendingWork } from "../server/pending";
+import type { Gate, GateStatus, Task, TaskStatus } from "../shared/tasks";
 
-const load = vi.hoisted(() => vi.fn());
-vi.mock("@getpaseo/plugin/client", () => ({ useRpc: () => load }));
+const loadPending = vi.hoisted(() => vi.fn());
+const loadTasks = vi.hoisted(() => vi.fn());
+// 按 RPC 名称分流，避免待处理列表与任务列表共用同一个 mock。
+vi.mock("@getpaseo/plugin/client", () => ({
+  useRpc: (rpc: { name: string }) => (rpc.name === "bots.tasks.list" ? loadTasks : loadPending),
+}));
 vi.mock("@getpaseo/plugin/client/ui", () => ({
   Icon: "Icon",
   ScrollView: ({ children }: { children: ReactNode }) => children,
@@ -41,6 +46,56 @@ const work: PendingWork = {
   ],
 };
 
+type TasksWork = { tasks: Task[]; gates: Gate[] };
+const noTasks: TasksWork = { tasks: [], gates: [] };
+
+function task(patch: Pick<Task, "taskId" | "objective" | "status"> & Partial<Task>): Task {
+  return {
+    context: "",
+    targetBotId: "bot-1",
+    requester: { kind: "user" },
+    requestKey: null,
+    dependsOn: [],
+    maxAttempts: 3,
+    blockedReason: null,
+    result: null,
+    acceptance: null,
+    activeDispatchId: null,
+    attempts: [],
+    gates: [],
+    createdAt: "2026-11-18T06:00:00.000Z",
+    updatedAt: "2026-11-18T06:00:00.000Z",
+    ...patch,
+  };
+}
+
+function attempt(dispatchId: string, agentId: string, index = 1) {
+  return {
+    dispatchId,
+    taskId: "t-aaaaaaaaaaaa",
+    index,
+    agentId,
+    placement: { kind: "bot-home" as const },
+    state: "failed" as const,
+    retryOf: null,
+    startedAt: "2026-11-18T06:05:00.000Z",
+    settledAt: "2026-11-18T06:10:00.000Z",
+    heartbeatAt: null,
+  };
+}
+
+function gate(patch: Pick<Gate, "gateId" | "question" | "status"> & Partial<Gate>): Gate {
+  return {
+    taskId: "t-aaaaaaaaaaaa",
+    options: [],
+    interactionId: "i-1",
+    chatId: null,
+    resolution: null,
+    createdAt: "2026-11-18T07:00:00.000Z",
+    ...patch,
+  };
+}
+
 /** Concatenated visible text, so a sentence split across children still matches. */
 function flatten(node: unknown): string {
   if (typeof node === "string") return node;
@@ -50,11 +105,20 @@ function flatten(node: unknown): string {
 }
 
 let root: ReactTestRenderer | undefined;
-beforeEach(() => load.mockReset());
+beforeEach(() => {
+  loadPending.mockReset();
+  loadTasks.mockReset();
+});
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; });
 
-async function render(next: PendingWork, props: Partial<Parameters<typeof PendingScreen>[0]> = {}) {
-  load.mockResolvedValue(next);
+async function render(
+  next: PendingWork,
+  props: Partial<Parameters<typeof PendingScreen>[0]> = {},
+  tasks: TasksWork | Error = noTasks,
+) {
+  loadPending.mockResolvedValue(next);
+  if (tasks instanceof Error) loadTasks.mockRejectedValue(tasks);
+  else loadTasks.mockResolvedValue(tasks);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const onOpen = vi.fn();
   await act(async () => {
@@ -64,7 +128,7 @@ async function render(next: PendingWork, props: Partial<Parameters<typeof Pendin
       </QueryClientProvider>,
     );
   });
-  // The first page arrives on a microtask; let the query publish it.
+  // The first page arrives on a microtask; let the queries publish it.
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const text = () => flatten(root!.toJSON());
   const rows = () => root!.root.findAll((node) => typeof node.props.accessibilityLabel === "string" && typeof node.props.onPress === "function");
@@ -102,10 +166,93 @@ describe("pending work list", () => {
 
   it("keeps the last good list visible when a refresh fails", async () => {
     const screen = await render(work);
-    load.mockRejectedValueOnce(new Error("host went away"));
+    loadPending.mockRejectedValueOnce(new Error("host went away"));
     await act(async () => { await screen.client.refetchQueries().catch(() => {}); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(screen.text()).toContain("Run the test suite");
     expect(screen.text()).toContain("host went away");
+  });
+});
+
+describe("task and gate rows", () => {
+  const failed = task({
+    taskId: "t-failed000001",
+    objective: "Fix the build",
+    status: "failed" as TaskStatus,
+    attempts: [attempt("d-failed000001", "chat-worker")],
+    updatedAt: "2026-11-18T07:00:00.000Z",
+  });
+  const blocked = task({
+    taskId: "t-blocked00001",
+    objective: "Report on sales",
+    status: "blocked" as TaskStatus,
+    requester: { kind: "bot", botId: "bot-2", agentId: "chat-requester" },
+    attempts: [attempt("d-blocked00001", "chat-worker-2")],
+    updatedAt: "2026-11-18T06:30:00.000Z",
+  });
+  const waiting = task({
+    taskId: "t-waiting00001",
+    objective: "Waiting task with no chat",
+    status: "waiting-gate" as TaskStatus,
+    updatedAt: "2026-11-18T08:00:00.000Z",
+  });
+  const completed = task({
+    taskId: "t-completed001",
+    objective: "Finished task",
+    status: "completed" as TaskStatus,
+    attempts: [attempt("d-completed001", "chat-done")],
+    updatedAt: "2026-11-18T09:00:00.000Z",
+  });
+  const tasks: TasksWork = {
+    tasks: [failed, blocked, waiting, completed],
+    gates: [
+      gate({ gateId: "g-pending00001", taskId: failed.taskId, question: "Ship the release?", status: "pending" as GateStatus, chatId: "chat-gate", createdAt: "2026-11-18T07:30:00.000Z" }),
+      gate({ gateId: "g-resolved0001", taskId: failed.taskId, question: "Already answered", status: "resolved" as GateStatus, chatId: "chat-old", createdAt: "2026-11-18T08:30:00.000Z" }),
+    ],
+  };
+
+  it("renders attention tasks and pending gates, but never resolved gates or settled tasks", async () => {
+    const screen = await render({ ...work, items: [] }, {}, tasks);
+    expect(screen.text()).toContain("Tasks needing attention");
+    expect(screen.text()).toContain("Decision gates");
+    expect(screen.text()).toContain("Fix the build");
+    expect(screen.text()).toContain("Report on sales");
+    expect(screen.text()).toContain("Ship the release?");
+    expect(screen.text()).not.toContain("Waiting task with no chat");
+    expect(screen.text()).not.toContain("Finished task");
+    expect(screen.text()).not.toContain("Already answered");
+    expect(screen.rows()).toHaveLength(3);
+  });
+
+  it("opens the worker chat of a finished user task through its last attempt", async () => {
+    const screen = await render({ ...work, items: [] }, {}, tasks);
+    const row = screen.rows().find((node) => String(node.props.accessibilityLabel).startsWith("Fix the build,"));
+    expect(row).toBeDefined();
+    await act(async () => { row!.props.onPress(); });
+    expect(screen.onOpen).toHaveBeenCalledWith(expect.objectContaining({ botId: "bot-1", agentId: "chat-worker" }));
+  });
+
+  it("opens the requester bot chat before the worker chat", async () => {
+    const screen = await render({ ...work, items: [] }, {}, tasks);
+    const row = screen.rows().find((node) => String(node.props.accessibilityLabel).startsWith("Report on sales,"));
+    expect(row).toBeDefined();
+    await act(async () => { row!.props.onPress(); });
+    expect(screen.onOpen).toHaveBeenCalledWith(expect.objectContaining({ botId: "bot-2", agentId: "chat-requester" }));
+  });
+
+  it("opens a gate in the chat recorded on the gate", async () => {
+    const screen = await render({ ...work, items: [] }, {}, tasks);
+    const row = screen.rows().find((node) => String(node.props.accessibilityLabel).startsWith("Ship the release?,"));
+    expect(row).toBeDefined();
+    await act(async () => { row!.props.onPress(); });
+    expect(screen.onOpen).toHaveBeenCalledWith(expect.objectContaining({ botId: "bot-1", agentId: "chat-gate" }));
+  });
+
+  it("shows the pending list and a warning when the task query fails", async () => {
+    const screen = await render(work, {}, new Error("task store down"));
+    expect(screen.text()).toContain("Run the test suite");
+    expect(screen.text()).toContain("Couldn't load tasks and decision gates");
+    expect(screen.text()).toContain("task store down");
+    expect(screen.text()).not.toContain("Nothing needs you right now");
   });
 });
