@@ -223,6 +223,10 @@ export const BotListUiSchema = z.object({
   tab: z.string().nullable().default(null),
   /** 桌面列表列宽，与 Paseo 可拖动侧边栏一致（默认 320）。 */
   listWidth: z.number().default(320),
+  /** 桌面设置面板宽度，可拖动（默认 672，最小 520）。 */
+  panelWidth: z.number().default(672),
+  /** 设置页内部导航列宽，可拖动（默认 150，最小 120）。 */
+  settingsNavWidth: z.number().default(150),
 });
 export type BotListUi = z.infer<typeof BotListUiSchema>;
 

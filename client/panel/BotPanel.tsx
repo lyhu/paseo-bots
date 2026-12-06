@@ -3,6 +3,7 @@ import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { botProblems, type Bot, type BotGroup, type HistoryEntry, type Library } from "../../shared/bot";
+import { SETTINGS_NAV_WIDTH } from "../../shared/layout";
 import { useBotHost, type LocalHost } from "../data";
 import { nativeTokens, useHover } from "../native";
 import { ui } from "../typography";
@@ -13,6 +14,7 @@ import { MemorySection, PlaybooksSection, SkillsSection, SoulSection } from "./K
 import { HistorySection, OverviewSection, UsageSection } from "./OverviewSections";
 import { RoutinesSection } from "./RoutinesSection";
 import { PAGE_STYLE, PageTitle } from "../ui/settings-page";
+import { ResizeHandle } from "../ui/Columns";
 import { tooltip } from "../ui/Tooltip";
 import { translate, useI18n, useT } from "../i18n";
 
@@ -103,13 +105,18 @@ interface BotPanelProps extends PanelProps {
   compact?: boolean;
   /** 表面宽度；足够宽（>= 520）时显示桌面版双栏设置页。 */
   availableWidth?: number;
+  /** 设置导航列宽；拖动时左右改变宽度，受 SETTINGS_NAV_WIDTH 的最小值约束。 */
+  navWidth: number;
+  onResizeNav(width: number): void;
+  onCommitNav(width: number): void;
   /** The home indicator on phones. */
   bottomInset: number;
   hostHeader?: boolean;
 }
 
 /**
- * Bot 设置。宽屏使用桌面版页面：150 宽的 settings sidebar，section 内容放在 520 宽的列里。
+ * Bot 设置。宽屏使用桌面版页面：默认 150 宽的 settings sidebar，section 内容放在 520 宽的列里。
+ * 导航与内容之间的分隔线可以拖动（有最小宽度），设置面板本身的左缘由 SurfaceLayout 负责。
  * 窄屏沿用 Paseo 的 compact 列表 + 详情（docs/design.md §9）：一个 section 列表，以及一个
  * header 带返回箭头的详情页。
  */
@@ -123,6 +130,7 @@ export function BotPanel(props: BotPanelProps) {
   const problems = botProblems(bot, host.isLocal).map((problem) => translate(locale, problem));
   const [sheet, setSheet] = useState<SectionEntry | null>(null);
   const wide = !compact && (props.availableWidth ?? 1024) >= 520;
+  const navWidth = Math.min(SETTINGS_NAV_WIDTH.max, Math.max(SETTINGS_NAV_WIDTH.min, props.navWidth));
   const open = section ? SECTIONS.find((entry) => entry.id === section && !entry.modal) : undefined;
   const choose = (entry: SectionEntry) => (entry.modal ? setSheet(entry) : onSection(entry.id));
   const sheetModal = sheet ? (
@@ -140,7 +148,7 @@ export function BotPanel(props: BotPanelProps) {
           <PanelHeader colors={colors} compact={compact} title={bot.name || tr("Untitled bot")} onBack={onClose} onClose={onClose} backLabel="Back to chat" />
         )}
         <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-          <View style={{ width: 150, backgroundColor: nativeTokens(colors).surfaceSidebar, borderRightWidth: 1, borderRightColor: colors.border }}>
+          <View style={{ width: navWidth, backgroundColor: nativeTokens(colors).surfaceSidebar, borderRightWidth: 1, borderRightColor: colors.border }}>
             <SettingsNav
               colors={colors}
               compact={compact}
@@ -153,6 +161,7 @@ export function BotPanel(props: BotPanelProps) {
               showChevrons={false}
               contentPaddingBottom={16 + bottomInset}
             />
+            <ResizeHandle side="right" width={navWidth} onResize={props.onResizeNav} onCommit={props.onCommitNav} />
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <ScrollView key={shown.id} keyboardShouldPersistTaps="handled" contentContainerStyle={[PAGE_STYLE, { maxWidth: 520, paddingBottom: PAGE_STYLE.paddingBottom + bottomInset }]}>

@@ -36,6 +36,8 @@ function render(patch: Partial<SurfaceLayoutProps> = {}): ReactTestRenderer {
     columns: { list: 320, panel: null },
     onResizeList: vi.fn(),
     onCommitList: vi.fn(),
+    onResizePanel: vi.fn(),
+    onCommitPanel: vi.fn(),
     onCloseSlideOver: vi.fn(),
     onClosePanel: vi.fn(),
     onBackPanel: () => false,
@@ -87,7 +89,7 @@ describe("Bots surface layout", () => {
     expect(slideOvers).toHaveLength(3);
   });
 
-  it("renders the desktop split with only a resizable list and the pane", () => {
+  it("renders the desktop split with a resizable list and, with a settings panel, a resizable panel edge", () => {
     const tree = render({ paneActive: true });
     expect(texts(tree)).toEqual(["TAB_ROW", "SIDEBAR", "PANE"]);
     expect(byType(tree, "ResizeHandle")).toHaveLength(1);
@@ -95,14 +97,23 @@ describe("Bots surface layout", () => {
     // 没有设置面板时不渲染右栏。
     const withPanel = render({ paneActive: true, settingsPanel: "SETTINGS" });
     const handles = byType(withPanel, "ResizeHandle");
-    expect(handles).toHaveLength(1);
     expect(handles.map((handle) => handle.props.side)).toEqual(["right"]);
     expect(texts(withPanel)).not.toContain("SETTINGS");
   });
 
-  it("renders the settings panel as a right column when a panel width is available", () => {
-    const tree = render({ paneActive: true, settingsPanel: "SETTINGS", columns: { list: 320, panel: 672 } });
+  it("renders the settings panel as a right column with two resize handles", () => {
+    const onResizePanel = vi.fn();
+    const onCommitPanel = vi.fn();
+    const tree = render({ paneActive: true, settingsPanel: "SETTINGS", columns: { list: 320, panel: 672 }, onResizePanel, onCommitPanel });
     expect(texts(tree)).toEqual(["TAB_ROW", "SIDEBAR", "PANE", "SETTINGS"]);
-    expect(byType(tree, "ResizeHandle")).toHaveLength(1);
+    const handles = byType(tree, "ResizeHandle");
+    expect(handles.map((handle) => handle.props.side)).toEqual(["right", "left"]);
+    expect(handles[1]!.props.width).toBe(672);
+
+    // 拖动面板左缘：向左拖（负 dx）由 ResizeHandle 换算成更宽的面板。
+    handles[1]!.props.onResize(720);
+    expect(onResizePanel).toHaveBeenCalledWith(720);
+    handles[1]!.props.onCommit(720);
+    expect(onCommitPanel).toHaveBeenCalledWith(720);
   });
 });

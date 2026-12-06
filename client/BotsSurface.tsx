@@ -28,7 +28,7 @@ import { TeamSheet } from "./teams/TeamSheet";
 import { TeamFileDialog } from "./teams/TeamFileDialog";
 import { TeamTabsRow, TeamTabSwitcher } from "./teams/TeamTabs";
 import { hasTouchScreen } from "./web";
-import { fitColumns, isTouchLayout, PANEL_WIDTH } from "../shared/layout";
+import { fitColumns, isTouchLayout } from "../shared/layout";
 import { confirmDialog, errorText, nativeTokens } from "./native";
 import { MenuProvider, useMenu } from "./ui/Menu";
 import { useTooltipTheme } from "./ui/Tooltip";
@@ -116,8 +116,8 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   /** The home indicator on phones; the keyboard covers it while it's up. */
   const bottomInset = keyboardHeight > 0 ? 0 : homeIndicatorInset();
   const [surfaceWidth, setSurfaceWidth] = useState(0);
-  /** Width while the list resize handle is being dragged; saved to the list UI on release. */
-  const [dragWidths, setDragWidths] = useState<{ list?: number }>({});
+  /** Widths while a resize handle is being dragged; saved to the list UI on release. */
+  const [dragWidths, setDragWidths] = useState<{ list?: number; panel?: number; nav?: number }>({});
   // Re-renders the whole surface when platform accessibility text scaling changes.
   const typeVersion = useTypeScale();
   useChatInvalidation(localHost);
@@ -182,9 +182,18 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   }
 
   const listUi = uiOverride ?? settings.values.ui ?? DEFAULT_BOT_LIST_UI;
-  const commitWidth = (width: number) => {
+  // 拖动结束后清掉临时宽度，让持久化的 ui 值接管。
+  const commitListWidth = (width: number) => {
     setDragWidths({});
     updateUi((current) => ({ ...current, listWidth: Math.round(width) }));
+  };
+  const commitPanelWidth = (width: number) => {
+    setDragWidths({});
+    updateUi((current) => ({ ...current, panelWidth: Math.round(width) }));
+  };
+  const commitNavWidth = (width: number) => {
+    setDragWidths({});
+    updateUi((current) => ({ ...current, settingsNavWidth: Math.round(width) }));
   };
   const allBots = settings.values.bots.map((bot) => drafts[bot.id] ? mergeBotEdit(bot, drafts[bot.id]!) : bot);
   const library = settings.values.library ?? EMPTY_LIBRARY;
@@ -196,7 +205,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   const columns = fitColumns(
     surfaceWidth || 1600,
     dragWidths.list ?? listUi.listWidth,
-    selectedBot && panel.open && !layout.compact ? PANEL_WIDTH.default : null,
+    selectedBot && panel.open && !layout.compact ? dragWidths.panel ?? listUi.panelWidth : null,
   );
   const archivedCount = allBots.filter((bot) => bot.archived).length;
   const tabs = teamTabs(groups, listed);
@@ -467,6 +476,9 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
         groups={groups}
         section={panel.section}
         availableWidth={columns.panel ?? (surfaceWidth > 0 ? surfaceWidth : undefined)}
+        navWidth={dragWidths.nav ?? listUi.settingsNavWidth}
+        onResizeNav={(width) => setDragWidths((current) => ({ ...current, nav: width }))}
+        onCommitNav={commitNavWidth}
         onSection={(section) => routed ? openPanel(selectedBot, section) : dispatch({ type: "SET_PANEL", panel: { open: true, section } })}
         onClose={() => dispatch({ type: "SET_PANEL", panel: { open: false, section: panel.section } })}
         onPatch={(patch) => patchBot(selectedBot.id, patch)}
@@ -548,7 +560,9 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
         libraryScreen={libraryScreen}
         columns={columns}
         onResizeList={(width) => setDragWidths((current) => ({ ...current, list: width }))}
-        onCommitList={(width) => commitWidth(width)}
+        onCommitList={commitListWidth}
+        onResizePanel={(width) => setDragWidths((current) => ({ ...current, panel: width }))}
+        onCommitPanel={commitPanelWidth}
         onCloseSlideOver={() => dispatch(pendingView ? { type: "CLOSE_PENDING" } : teamMap ? { type: "CLOSE_TEAM_MAP" } : { type: "SET_SELECTION", selection: null })}
         onClosePanel={() => dispatch({ type: "SET_PANEL", panel: { open: false, section: null } })}
         onBackPanel={() => (panel.section ? goBack() : false)}

@@ -17,6 +17,7 @@ vi.mock("../client/native", () => ({
 }));
 vi.mock("../client/typography", () => ({ ui: (size: number) => size }));
 vi.mock("../client/ui/Tooltip", () => ({ tooltip: () => ({}) }));
+vi.mock("../client/ui/Columns", () => ({ ResizeHandle: "ResizeHandle" }));
 vi.mock("../client/panel/controls", () => ({ SearchField: "SearchField", Alert: "Alert", useCompact: (compact?: boolean) => compact ?? false }));
 vi.mock("../client/ui/settings-page", () => ({ PAGE_STYLE: {}, PageTitle: "PageTitle" }));
 vi.mock("../client/panel/IdentitySection", () => ({ IdentitySection: "IdentitySection" }));
@@ -54,6 +55,9 @@ function panelProps(patch: Partial<PanelProps> = {}): PanelProps {
     hostHeader: false,
     compact: false,
     availableWidth: 900,
+    navWidth: 150,
+    onResizeNav: vi.fn(),
+    onCommitNav: vi.fn(),
     ...patch,
   };
 }
@@ -135,6 +139,27 @@ describe("BotPanel desktop settings page", () => {
     expect(node("Identity")).toBeTruthy();
     expect(root!.root.findAll((candidate) => candidate.type === ("View" as never) && candidate.props.style?.width === 150)).toHaveLength(1);
   });
+
+  it("drags the nav divider and keeps the nav at its minimum width", async () => {
+    const props = await render({ navWidth: 220 });
+    const nav = root!.root.findAll((candidate) => candidate.type === ("View" as never) && candidate.props.style?.width === 220);
+    expect(nav).toHaveLength(1);
+    const handle = root!.root.findByType("ResizeHandle" as never);
+    expect(handle.props.side).toBe("right");
+    expect(handle.props.width).toBe(220);
+    await act(async () => { handle.props.onResize(260); });
+    expect(props.onResizeNav).toHaveBeenCalledWith(260);
+    await act(async () => { handle.props.onCommit(260); });
+    expect(props.onCommitNav).toHaveBeenCalledWith(260);
+
+    // 过小/过大的持久化值在渲染时被夹到最小/最大宽度。
+    await act(async () => { root!.unmount(); });
+    await render({ navWidth: 80 });
+    expect(root!.root.findAll((candidate) => candidate.type === ("View" as never) && candidate.props.style?.width === 120)).toHaveLength(1);
+    await act(async () => { root!.unmount(); });
+    await render({ navWidth: 900 });
+    expect(root!.root.findAll((candidate) => candidate.type === ("View" as never) && candidate.props.style?.width === 320)).toHaveLength(1);
+  });
 });
 
 describe("BotPanel 中文", () => {
@@ -157,6 +182,7 @@ describe("BotPanel compact layout", () => {
   it("shows only the list and pushes a section", async () => {
     const props = await render({ compact: true });
     expect(ofType("OverviewSection")).toHaveLength(0);
+    expect(root!.root.findAllByType("ResizeHandle" as never)).toHaveLength(0);
     await press("Identity");
     expect(props.onSection).toHaveBeenCalledWith("identity");
   });

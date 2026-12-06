@@ -32,6 +32,8 @@ export interface SurfaceLayoutProps {
   columns: { list: number; panel: number | null };
   onResizeList(width: number): void;
   onCommitList(width: number): void;
+  onResizePanel(width: number): void;
+  onCommitPanel(width: number): void;
   onCloseSlideOver(): void;
   onClosePanel(): void;
   /** 设置面板内的 Back：返回 true 表示已消费。 */
@@ -61,6 +63,8 @@ export function SurfaceLayout({
   columns,
   onResizeList,
   onCommitList,
+  onResizePanel,
+  onCommitPanel,
   onCloseSlideOver,
   onClosePanel,
   onBackPanel,
@@ -109,6 +113,7 @@ export function SurfaceLayout({
         {columns.panel !== null && settingsPanel ? (
           <View style={{ width: columns.panel, flexShrink: 0, borderLeftWidth: 1, borderLeftColor: colors.border, backgroundColor: colors.surface0 }}>
             {settingsPanel}
+            <ResizeHandle side="left" width={columns.panel} onResize={onResizePanel} onCommit={onCommitPanel} />
           </View>
         ) : null}
       </View>

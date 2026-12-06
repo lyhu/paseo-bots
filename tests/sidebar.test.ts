@@ -73,7 +73,7 @@ describe("bot list UI state", () => {
   it("is optional in the settings document and fills its defaults", () => {
     expect(botSettings.schema.parse({}).ui).toBeUndefined();
     expect(botSettings.schema.parse({ ui: {} }).ui).toEqual(DEFAULT_BOT_LIST_UI);
-    expect(DEFAULT_BOT_LIST_UI).toEqual({ collapsed: [], pinnedCollapsed: false, pinnedChats: [], chatOrder: {}, chatSort: "manual", showArchived: false, tab: null, listWidth: 320 });
+    expect(DEFAULT_BOT_LIST_UI).toEqual({ collapsed: [], pinnedCollapsed: false, pinnedChats: [], chatOrder: {}, chatSort: "manual", showArchived: false, tab: null, listWidth: 320, panelWidth: 672, settingsNavWidth: 150 });
   });
 
   it("rejects an unknown sort", () => {
@@ -125,6 +125,13 @@ describe("fitColumns", () => {
     expect(fitColumns(1280, 320, 672)).toEqual({ list: 320, panel: 560 });
     expect(fitColumns(1120, 320, 672)).toEqual({ list: 200, panel: 520 });
     expect(fitColumns(1000, 320, 672)).toEqual({ list: 320, panel: null });
+  });
+
+  it("lets the panel grow to what the list and chat leave, within its min and max", () => {
+    expect(fitColumns(1600, 320, 900)).toEqual({ list: 320, panel: 880 });
+    expect(fitColumns(1600, 200, 1200)).toEqual({ list: 200, panel: 1000 });
+    expect(fitColumns(1400, 320, 100)).toEqual({ list: 320, panel: 520 });
+    expect(fitColumns(2600, 300, 2000)).toEqual({ list: 300, panel: 1200 });
   });
 
   it("without a panel only fits the list", () => {
