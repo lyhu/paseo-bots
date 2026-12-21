@@ -8,6 +8,7 @@ import { McpOAuth } from "./server/mcp-oauth";
 import { McpOAuthProxy } from "./server/mcp-oauth-proxy";
 import { registerMcpOAuthLifecycle } from "./server/mcp-oauth-lifecycle";
 import { BotsHost } from "./server/host";
+import { RemoteServices } from "./server/remote";
 import { registerInteractions } from "./server/interactions";
 import { registerTaskRpc } from "./server/task-rpc";
 import { startTaskRuntime } from "./server/task-runtime";
@@ -26,6 +27,7 @@ import { registerInbox } from "./server/registration/inbox";
 import { registerLibrary } from "./server/registration/library";
 import { registerMcp } from "./server/registration/mcp";
 import { registerMemory } from "./server/registration/memory";
+import { registerProjects } from "./server/registration/projects";
 import { registerProposals } from "./server/registration/proposals";
 import { registerRoutines } from "./server/registration/routines";
 import { registerShare } from "./server/registration/share";
@@ -48,6 +50,10 @@ export default function contribute(server: PluginServerContext) {
   const stopHandoffs = registerHandoffs(server, host);
   const stopProposalNotifications = registerProposalNotifications(server, host);
   const disconnectSchedulerHost = connectSchedulerHost(host);
+  // Project links on other Paseo machines: dispatch watcher and activity observer.
+  const remote = new RemoteServices(host);
+  const detachRemote = host.attachRemote(remote);
+  remote.start();
   // Bots' tools and connected apps go through this relay; it reads the saved settings on every call.
   const relay = new Relay(host, BOT_TOOLS);
   const oauth = new McpOAuth(host, () => relay.start());
@@ -74,6 +80,7 @@ export default function contribute(server: PluginServerContext) {
   registerRoutines(server, { scheduler, attach });
   registerCommands(server, { commands, host });
   registerFleet(server);
+  registerProjects(server, { host, attach });
   registerShare(server, { library });
 
   registerTurnHooks(server, { host, journal, scheduler });
@@ -88,6 +95,8 @@ export default function contribute(server: PluginServerContext) {
     await scheduler.stop();
     await disconnectSchedulerHost();
     stopTaskRuntime();
+    await remote.stop();
+    detachRemote();
     relay.stop();
   };
 }

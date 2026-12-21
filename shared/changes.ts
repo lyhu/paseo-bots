@@ -82,6 +82,7 @@ const BotFields = {
   avatar: AvatarInput.optional(),
   working_folder: z.string().max(1000).nullable().optional().describe("Absolute path of its working folder; null for its own folder in the Bots project."),
   pinned: z.boolean().optional(),
+  fleet_admin: z.boolean().optional().describe("Fleet admin: may see every host, create projects and workspaces anywhere, and link projects to other bots (the Bot Builder)."),
 };
 
 const ROLE_IDS = BOT_TEMPLATES.map((template) => template.id) as [string, ...string[]];
@@ -353,6 +354,10 @@ function withFields(bot: Bot, fields: BotFieldValues, context: ApplyContext): Bo
     next.cwd = folder;
   }
   if (fields.pinned !== undefined) next.pinned = fields.pinned;
+  if (fields.fleet_admin !== undefined) {
+    if (fields.fleet_admin) next.fleetAdmin = true;
+    else delete next.fleetAdmin;
+  }
   return next;
 }
 
@@ -470,7 +475,7 @@ function applyChange(values: BotSettingsValues, change: Change, context: ApplyCo
         model: defaults.provider ? defaults.model : null,
         modeId: defaults.provider ? defaults.modeId : null,
         thinkingOptionId: defaults.provider ? defaults.thinkingOptionId : null,
-        contactBots: defaults.contactBots,
+        contactBots: template?.contactBots ?? defaults.contactBots,
         createdAt: context.now,
       };
       bot = withFields(bot, change, context);
@@ -654,6 +659,7 @@ function fieldsText(fields: BotFieldValues): string[] {
   if (fields.avatar) parts.push(fields.avatar.image_url ? "a picture" : fields.avatar.image_url === null ? "the pixel face back" : "a different face");
   if (fields.working_folder !== undefined) parts.push(fields.working_folder ? `working folder ${fields.working_folder}` : "its own working folder");
   if (fields.pinned !== undefined) parts.push(fields.pinned ? "pinned" : "unpinned");
+  if (fields.fleet_admin !== undefined) parts.push(fields.fleet_admin ? "fleet admin (manages projects on every host)" : "no longer a fleet admin");
   return parts;
 }
 

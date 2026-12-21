@@ -77,6 +77,18 @@ export const shell: Record<string, string> = {
   Ops: "运营",
   Operations: "运营",
   "Keeps calendars, tasks, and follow-ups moving; nudges you before things slip.": "推动日程、任务和后续事项；在事情延误前提醒你。",
+  "Bot Builder": "Bot 构建器",
+  "Bot and project builder": "Bot 与项目构建器",
+  "Creates bots that lead your projects, finds each project's copies on every Paseo host and links them, and creates projects, workspaces and agents on any host.": "创建负责项目的 Bot，在每台 Paseo 主机上找到项目副本并关联；也能在任意主机上创建项目、工作区和 Agent。",
+  "Project Lead": "项目负责人",
+  "Project lead": "项目负责人",
+  "Leads one project across its dev, test and prod hosts: starts agents there, reports progress, and remembers what each copy and workspace is for.": "负责一个分布在开发/测试/生产主机上的项目：在各节点启动 Agent、汇报进度，并记住每个副本和工作区的用途。",
+  "Fleet Ops": "机群运维",
+  "Paseo fleet operations": "Paseo 机群运维",
+  "Looks after all your Paseo machines: answers other bots and you about hosts, and collects fresh facts with agents on each host when it doesn't know.": "负责所有 Paseo 机器：回答你和其他 Bot 关于主机的问题；不清楚时在各主机上派 Agent 现场采集。",
+  "Cluster Ops": "集群运维",
+  "Cluster operations": "集群运维",
+  "Looks after one cluster (Kubernetes or a group of servers) through projects on its management hosts, and reports its state to you and other bots.": "通过管理主机上的项目照看一个集群（Kubernetes 或一组服务器），并向你和其他 Bot 汇报其状态。",
 
   // Bot 设置小节标题（供 translate(botSectionTitle) 使用）
   "Bot settings": "Bot 设置",

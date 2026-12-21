@@ -1,0 +1,239 @@
+import { useRpc } from "@getpaseo/plugin/client";
+import { Modal, SettingsAction, SettingsCard, SettingsRow, SettingsSection, useToast } from "@getpaseo/plugin/client/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { Text, View } from "react-native";
+import { isActiveDispatch, linkLabel, type Activity, type Dispatch, type ProjectLink } from "../../shared/projects";
+import { projectsDiscoverRpc, projectsLinkRpc, projectsListRpc, projectsUnlinkRpc, projectsUpdateRpc, projectsVerifyRpc, type ProjectCandidateRow } from "../../shared/rpc";
+import { useBotHost } from "../data";
+import { formatRelativeTime } from "../i18n/format";
+import { translate, useI18n, useT } from "../i18n";
+import { confirmDialog, errorText } from "../native";
+import { ui } from "../typography";
+import type { PanelProps } from "./BotPanel";
+import { Alert, Button, CardNote, DrillRow, InputField, RowText, SectionLink, SheetActions, StatusBadge, Switch, TextAreaField, type BadgeVariant } from "./controls";
+
+type Colors = PanelProps["colors"];
+
+const listKey = (botId: string) => ["paseo-bots", "projects", botId];
+
+const STATUS_VARIANT: Record<ProjectLink["status"], BadgeVariant> = { ok: "success", offline: "warning", missing: "error", unverified: "muted" };
+const STATE_VARIANT: Partial<Record<Dispatch["state"], BadgeVariant>> = { done: "success", running: "muted", dispatched: "muted", needs_input: "warning", host_offline: "warning", unknown: "warning", failed: "error", lost: "error", interrupted: "error" };
+
+/**
+ * 项目：Bot 负责的项目副本（可在任意已注册主机上）、它派出的 Agent 和项目里发生的事。
+ * 数据都在插件所在主机上，所以只有本机 Bot 才有。
+ */
+export function ProjectsSection({ colors, bot, localHost, onPatch }: PanelProps) {
+  const tr = useT();
+  const { locale } = useI18n();
+  const host = useBotHost(bot.hostId, localHost);
+  const list = useRpc(projectsListRpc);
+  const query = useQuery({ queryKey: listKey(bot.id), queryFn: () => list({ botId: bot.id }), refetchInterval: 15_000, enabled: host.isLocal });
+  const [open, setOpen] = useState<string | null>(null);
+  const [finding, setFinding] = useState(false);
+
+  if (!host.isLocal) return <Alert colors={colors} title={tr("Projects belong to bots on this host")} description={tr("Project links, remote agents and their memory are kept by the host the plugin runs on.")} />;
+
+  const links = query.data?.links ?? [];
+  const dispatches = (query.data?.dispatches ?? []).slice().reverse();
+  const activity = query.data?.activity ?? [];
+  const active = dispatches.filter((row) => isActiveDispatch(row.state));
+  const recent = dispatches.filter((row) => !isActiveDispatch(row.state)).slice(0, 8);
+  const openLink = links.find((link) => link.id === open) ?? null;
+
+  return (
+    <>
+      <SettingsSection
+        title={tr("Linked projects")}
+        info={tr("Copies of the bot's project on any Paseo host (dev, test, prod...). The bot starts agents in them, and what it learns about each copy goes into its memory.")}
+        trailing={<SectionLink colors={colors} icon="Search" label={tr("Find projects")} onPress={() => setFinding(true)} />}
+      >
+        <SettingsCard>
+          {links.length === 0 ? <CardNote colors={colors} loading={query.isLoading} text={query.isLoading ? tr("Loading...") : tr("No linked projects yet. Find projects, or ask the bot to link its project.")} /> : null}
+          {links.map((link) => (
+            <DrillRow
+              key={link.id}
+              colors={colors}
+              label={linkLabel(link)}
+              hint={[link.hostLabel || link.serverId, link.rootPath, link.purpose].filter(Boolean).join(" · ")}
+              trailing={<StatusBadge colors={colors} label={translate(locale, statusLabel(link.status))} variant={STATUS_VARIANT[link.status]} />}
+              onPress={() => setOpen(link.id)}
+            />
+          ))}
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={tr("Remote agents")} info={tr("Agents the bot started in its projects. Reports come back to the chat that started them.")}>
+        <SettingsCard>
+          {active.length + recent.length === 0 ? <CardNote colors={colors} text={tr("No agents yet")} /> : null}
+          {[...active, ...recent].map((row) => (
+            <SettingsRow key={row.id} label={row.title} hint={`${row.projectName || "?"}@${row.env || row.hostLabel} · ${formatRelativeTime(row.updatedAt, locale)}${row.pendingPermission ? ` · ${row.pendingPermission.title}` : ""}`}>
+              <StatusBadge colors={colors} label={row.state.replace("_", " ")} variant={STATE_VARIANT[row.state] ?? "muted"} />
+            </SettingsRow>
+          ))}
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={tr("Project activity")} info={tr("What happened in the linked projects, by the bot's agents or by people working on the hosts directly. It also goes into the bot's daily log and memory/projects.md.")}>
+        <SettingsCard>
+          {activity.length === 0 ? <CardNote colors={colors} text={tr("Nothing recorded yet")} /> : null}
+          {activity.slice(0, 15).map((entry) => (
+            <ActivityRow key={entry.id} colors={colors} entry={entry} />
+          ))}
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={tr("Fleet admin")} info={tr("A fleet admin (like the Bot Builder) sees every host, creates projects and workspaces anywhere, and links projects to other bots.")}>
+        <SettingsCard>
+          <SettingsRow label={tr("Fleet admin")} hint={tr("Manage projects on every host and for other bots")}>
+            <Switch colors={colors} label={tr("Fleet admin")} value={bot.fleetAdmin === true} onValueChange={(on) => onPatch({ fleetAdmin: on ? true : undefined })} />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
+      {openLink ? <LinkSheet colors={colors} link={openLink} onClose={() => setOpen(null)} /> : null}
+      {finding ? <FindSheet colors={colors} botId={bot.id} linked={links} onClose={() => setFinding(false)} /> : null}
+    </>
+  );
+}
+
+function statusLabel(status: ProjectLink["status"]): string {
+  return { ok: "Online", offline: "Offline", missing: "Missing", unverified: "Unchecked" }[status];
+}
+
+function ActivityRow({ colors, entry }: { colors: Colors; entry: Activity }) {
+  const { locale } = useI18n();
+  const where = `${entry.projectName || "?"}@${entry.env || entry.hostLabel}`;
+  return (
+    <View style={{ paddingVertical: 10, paddingHorizontal: 16, gap: 2 }}>
+      <Text style={{ fontSize: ui(13), color: colors.foreground }} numberOfLines={2}>{`${where} · ${entry.title}`}</Text>
+      <Text style={{ fontSize: ui(12), color: colors.foregroundMuted }} numberOfLines={2}>{[formatRelativeTime(entry.at, locale), entry.source === "direct" ? translate(locale, "directly on the host") : translate(locale, "by the bot"), entry.summary].filter(Boolean).join(" · ")}</Text>
+    </View>
+  );
+}
+
+function LinkSheet({ colors, link, onClose }: { colors: Colors; link: ProjectLink; onClose(): void }) {
+  const tr = useT();
+  const { locale } = useI18n();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const update = useRpc(projectsUpdateRpc);
+  const unlink = useRpc(projectsUnlinkRpc);
+  const verify = useRpc(projectsVerifyRpc);
+  const [env, setEnv] = useState(link.env);
+  const [purpose, setPurpose] = useState(link.purpose);
+  const [notes, setNotes] = useState(link.notes);
+  const [allow, setAllow] = useState(link.allow);
+  const [busy, setBusy] = useState(false);
+  const refresh = () => queryClient.invalidateQueries({ queryKey: listKey(link.botId) });
+
+  const run = async (work: () => Promise<unknown>, close: boolean) => {
+    setBusy(true);
+    try {
+      await work();
+      await refresh();
+      if (close) onClose();
+    } catch (error) {
+      toast.error(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const toggle = (action: ProjectLink["allow"][number], on: boolean) => setAllow((current) => (on ? [...new Set([...current, action])] : current.filter((entry) => entry !== action)));
+  const remove = async () => {
+    if (!(await confirmDialog({ title: tr("Unlink project"), message: translate(locale, "Unlink {{name}}? Its notes are removed; the project itself stays on its host.", { name: linkLabel(link) }), confirmLabel: tr("Unlink"), destructive: true }))) return;
+    await run(() => unlink({ id: link.id, force: true }), true);
+  };
+  const workspaces = link.workspaces.filter((workspace) => !workspace.archived);
+
+  return (
+    <Modal title={linkLabel(link)} open onOpenChange={(value) => !value && !busy && onClose()}>
+      <Modal.Content>
+        <Text style={{ fontSize: ui(13), color: colors.foregroundMuted }}>{`${link.hostLabel || link.serverId} · ${link.rootPath ?? "?"}${link.statusReason ? ` · ${link.statusReason}` : ""}`}</Text>
+        <SettingsCard>
+          <InputField colors={colors} label={tr("Environment label")} hint={tr("dev, test, staging, prod...")} initialValue={env} onChangeText={setEnv} />
+          <TextAreaField colors={colors} label={tr("Purpose")} value={purpose} onChangeText={setPurpose} minHeight={56} />
+          <TextAreaField colors={colors} label={tr("Notes")} hint={tr("What the bot knows about this copy: how to build, test and deploy, caveats. The bot keeps these up to date too.")} value={notes} onChangeText={setNotes} minHeight={120} />
+          <SettingsRow label={tr("Start agents")} hint={tr("The bot may start and steer agents here")}>
+            <Switch colors={colors} label={tr("Start agents")} value={allow.includes("dispatch")} onValueChange={(on) => toggle("dispatch", on)} />
+          </SettingsRow>
+          <SettingsRow label={tr("Create workspaces")} hint={tr("The bot may open new workspaces and worktrees here")}>
+            <Switch colors={colors} label={tr("Create workspaces")} value={allow.includes("manage")} onValueChange={(on) => toggle("manage", on)} />
+          </SettingsRow>
+        </SettingsCard>
+        <SettingsCard>
+          {workspaces.length === 0 ? <CardNote colors={colors} text={tr("No workspaces seen yet")} /> : null}
+          {workspaces.map((workspace) => (
+            <View key={workspace.id} style={{ paddingVertical: 10, paddingHorizontal: 16 }}>
+              <RowText colors={colors} label={`${workspace.name}${workspace.id === link.defaultWorkspaceId ? ` (${translate(locale, "default")})` : ""}`} hint={[workspace.branch, workspace.notes || workspace.directory].filter(Boolean).join(" · ")} hintLines={2} />
+            </View>
+          ))}
+        </SettingsCard>
+        <SheetActions leading={<Button colors={colors} variant="ghost" icon="Trash2" label={tr("Unlink")} disabled={busy} onPress={() => void remove()} />}>
+          <Button colors={colors} variant="ghost" icon="RefreshCw" label={tr("Check")} disabled={busy} onPress={() => void run(() => verify({ id: link.id }), false)} />
+          <Button colors={colors} variant="default" label={busy ? tr("Saving...") : tr("Save")} disabled={busy} onPress={() => void run(() => update({ id: link.id, patch: { env, purpose, notes, allow } }), true)} />
+        </SheetActions>
+      </Modal.Content>
+    </Modal>
+  );
+}
+
+function FindSheet({ colors, botId, linked, onClose }: { colors: Colors; botId: string; linked: readonly ProjectLink[]; onClose(): void }) {
+  const tr = useT();
+  const { locale } = useI18n();
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const discover = useRpc(projectsDiscoverRpc);
+  const link = useRpc(projectsLinkRpc);
+  const [text, setText] = useState("");
+  const [search, setSearch] = useState<string | null>("");
+  const [busy, setBusy] = useState(false);
+  const result = useQuery({ queryKey: ["paseo-bots", "projects-discover", search], queryFn: () => discover(search ? { query: search } : {}), enabled: search !== null });
+  const isLinked = (copy: ProjectCandidateRow) => linked.some((entry) => entry.serverId === copy.serverId && entry.projectId === copy.projectId);
+
+  const add = async (copies: ProjectCandidateRow[]) => {
+    setBusy(true);
+    try {
+      const saved = await link({ botId, refs: copies.map((copy) => ({ ref: copy.ref, ...(copy.envGuess ? { env: copy.envGuess } : {}) })) });
+      await queryClient.invalidateQueries({ queryKey: listKey(botId) });
+      if (saved.errors.length) toast.error(saved.errors.join("\n"));
+      else toast.show(translate(locale, "Linked {{count}} project copies", { count: saved.linked.length }));
+    } catch (error) {
+      toast.error(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const hosts = result.data?.hosts ?? [];
+  const groups = result.data?.groups ?? [];
+  return (
+    <Modal title={tr("Find projects")} open onOpenChange={(value) => !value && !busy && onClose()}>
+      <Modal.Content>
+        <Text style={{ fontSize: ui(13), color: colors.foregroundMuted }}>{tr("Searches the projects on this host and every connected host. Copies with the same git remote or folder name are grouped.")}</Text>
+        <SettingsCard>
+          <InputField colors={colors} label={tr("Project name")} hint={tr("Words from its name, repo or folder; empty lists everything")} initialValue="" onChangeText={setText} onSubmitEditing={() => setSearch(text.trim())} />
+        </SettingsCard>
+        <SheetActions>
+          <Button colors={colors} variant="default" icon="Search" label={result.isFetching ? tr("Searching...") : tr("Search")} disabled={result.isFetching} onPress={() => setSearch(text.trim())} />
+        </SheetActions>
+        {hosts.length ? <Text style={{ fontSize: ui(12), color: colors.foregroundMuted }}>{hosts.map((entry) => `${entry.hostLabel}: ${entry.status}${entry.error ? ` (${entry.error})` : ""}`).join(" · ")}</Text> : null}
+        {groups.length === 0 && !result.isFetching ? <CardNote colors={colors} text={tr("No matching projects")} /> : null}
+        {groups.map((group) => {
+          const open = group.copies.filter((copy) => !isLinked(copy));
+          return (
+            <SettingsCard key={group.key}>
+              <SettingsAction label={group.name} hint={translate(locale, "{{count}} copies", { count: group.copies.length })} actionLabel={tr("Link all")} disabled={busy || open.length === 0} onPress={() => void add(open)} />
+              {group.copies.map((copy) => (
+                <SettingsRow key={copy.ref} label={`${copy.hostLabel}${copy.envGuess ? ` · ${copy.envGuess}` : ""}`} hint={[copy.rootPath, copy.linkedBy.length ? translate(locale, "linked to {{names}}", { names: copy.linkedBy.join(", ") }) : null].filter(Boolean).join(" · ")}>
+                  {isLinked(copy) ? <StatusBadge colors={colors} label={tr("Linked")} variant="success" /> : <Button colors={colors} label={tr("Link")} disabled={busy} onPress={() => void add([copy])} />}
+                </SettingsRow>
+              ))}
+            </SettingsCard>
+          );
+        })}
+      </Modal.Content>
+    </Modal>
+  );
+}

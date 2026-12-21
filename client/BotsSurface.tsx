@@ -607,7 +607,8 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
               : undefined;
             const created = start?.preset ? botFromPreset(defaultProvider(), start.preset) : newBot(defaultProvider(), localizedTemplate);
             const bot = !start?.preset && !template && created.name === "New bot" ? { ...created, name: tr("New bot") } : created;
-            void addBot(applyDefaults(bot, defaults, defaultProvider()), start ? "overview" : "identity");
+            const applied = applyDefaults(bot, defaults, defaultProvider());
+            void addBot(template?.contactBots ? { ...applied, contactBots: template.contactBots } : applied, start ? "overview" : "identity");
           }}
           onImport={async (json) => {
             const { bots, teams } = await importTeam({ json });

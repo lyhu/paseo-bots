@@ -13,6 +13,7 @@ import { IdentitySection } from "./IdentitySection";
 import { MemorySection, PlaybooksSection, SkillsSection, SoulSection } from "./KnowledgeSections";
 import { HistorySection, OverviewSection, UsageSection } from "./OverviewSections";
 import { RoutinesSection } from "./RoutinesSection";
+import { ProjectsSection } from "./ProjectsSection";
 import { PAGE_STYLE, PageTitle } from "../ui/settings-page";
 import { ResizeHandle } from "../ui/Columns";
 import { tooltip } from "../ui/Tooltip";
@@ -20,7 +21,7 @@ import { translate, useI18n, useT } from "../i18n";
 
 type Colors = PluginTheme["colors"];
 
-export type SectionId = "overview" | "identity" | "soul" | "skills" | "playbooks" | "memory" | "routines" | "access" | "model" | "permissions" | "history" | "usage";
+export type SectionId = "overview" | "identity" | "soul" | "skills" | "playbooks" | "memory" | "routines" | "projects" | "access" | "model" | "permissions" | "history" | "usage";
 
 interface SectionEntry {
   id: SectionId;
@@ -54,7 +55,10 @@ const GROUPS: { label: string; sections: SectionEntry[] }[] = [
   },
   {
     label: "Automation",
-    sections: [{ id: "routines", label: "Routines", icon: "CalendarClock", rows: ["New routine", "Cadence", "Run now"], keywords: "schedule routine daily interval cron automation" }],
+    sections: [
+      { id: "routines", label: "Routines", icon: "CalendarClock", rows: ["New routine", "Cadence", "Run now"], keywords: "schedule routine daily interval cron automation" },
+      { id: "projects", label: "Projects", icon: "Network", rows: ["Linked projects", "Remote agents", "Project activity", "Fleet admin"], keywords: "project host server remote dev test prod workspace agent dispatch fleet link" },
+    ],
   },
   {
     label: "Agent",
@@ -287,6 +291,8 @@ function renderSection(id: SectionId, props: PanelProps): ReactNode {
       return <MemorySection {...props} />;
     case "routines":
       return <RoutinesSection {...props} />;
+    case "projects":
+      return <ProjectsSection {...props} />;
     case "access":
       return <AccessSection {...props} />;
     case "model":

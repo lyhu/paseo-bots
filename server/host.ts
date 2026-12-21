@@ -5,6 +5,7 @@ import type { PaseoApi } from "./paseo";
 import { PaseoConnection, type PaseoListener } from "./host/paseo-connection";
 import { RoutineRegistry } from "./host/routine-registry";
 import type { RoutineService } from "./routine-service";
+import type { RemoteServices } from "./remote";
 
 // 每个 server 功能都需要两样东西：已保存的 settings（server 端只读）与插件的 Paseo API。
 // 这里只做 settings 读取与三个内部 module 的组合；连接、chat 归属索引与 routine 注册
@@ -27,6 +28,23 @@ export class BotsHost {
 
   requireRoutines(): RoutineService {
     return this.routines.require();
+  }
+
+  private remote: RemoteServices | null = null;
+
+  /** Project links, remote dispatch and activity (server/remote). */
+  attachRemote(services: RemoteServices): () => void {
+    this.remote = services;
+    return () => { if (this.remote === services) this.remote = null; };
+  }
+
+  get remoteServices(): RemoteServices | null {
+    return this.remote;
+  }
+
+  requireRemote(): RemoteServices {
+    if (!this.remote) throw new Error("Project links aren't ready yet. Try again in a moment.");
+    return this.remote;
   }
 
   attach(paseo: PaseoApi, fallback = false): void {

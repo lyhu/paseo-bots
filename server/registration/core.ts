@@ -24,5 +24,8 @@ export function registerCore(server: PluginServerContext, { host, scheduler, lib
     attach(context);
     return ensureBotHome(input);
   });
-  server.handle(systemPromptRpc, async (input, context) => systemPrompt(input, await library(), context.paseo, await host.values()));
+  server.handle(systemPromptRpc, async (input, context) => {
+    attach(context);
+    return systemPrompt(input, await library(), context.paseo, await host.values(), (bot) => host.remoteServices?.prompt(bot) ?? Promise.resolve(null));
+  });
 }

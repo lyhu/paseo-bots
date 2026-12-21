@@ -134,7 +134,9 @@ export function addImportedBots(values: BotSettingsValues, imported: readonly Im
     library = upsertSkills(library, entry.skills.filter((skill) => !known.has(skill.id)));
     const added = addMcpServers(library, entry.mcpServers, { reuseByName: true });
     library = added.library;
-    bots.push({ ...entry.bot, name, mcpServerIds: [...new Set([...entry.bot.mcpServerIds, ...added.ids])] });
+    // Fleet admin is a local grant, never carried in by a file.
+    const { fleetAdmin: _fleetAdmin, ...bot } = entry.bot;
+    bots.push({ ...bot, name, mcpServerIds: [...new Set([...entry.bot.mcpServerIds, ...added.ids])] });
   }
   const idAt = (position: number) => imported[position]?.bot.id;
   const groups = teams.reduce((current, team) => {

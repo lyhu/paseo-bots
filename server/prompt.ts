@@ -33,6 +33,8 @@ export interface ChatStart {
   message?: string;
   /** The bot's team and every bot, when it's on one. */
   team?: { group: BotGroup; bots: Bot[] };
+  /** The bot's Projects section (links, remote agents, activity), from the plugin's project services. */
+  projects?: string | null;
 }
 
 /**
@@ -65,6 +67,7 @@ export async function promptContext(bot: Bot, local: boolean, library: Library, 
     paseoTools,
     botTools: true,
     apps: await botApps(bot),
+    projects: start.projects ?? null,
   };
 }
 
@@ -80,9 +83,11 @@ async function paseoToolsOn(paseo: PaseoApi | null, provider: string): Promise<b
 }
 
 /** The system prompt for a new chat; `settings` supplies the bot's team. */
-export async function systemPrompt({ bot, local, message }: { bot: Bot; local: boolean; message?: string }, library: Library, paseo: PaseoApi | null, settings?: BotSettingsValues | null) {
+export async function systemPrompt({ bot, local, message }: { bot: Bot; local: boolean; message?: string }, library: Library, paseo: PaseoApi | null, settings?: BotSettingsValues | null, projects?: (bot: Bot) => Promise<string | null>) {
   const group = teamOf(bot.id, settings?.groups ?? []);
-  const start: ChatStart = { ...(message !== undefined ? { message } : {}), ...(group && settings ? { team: { group, bots: settings.bots } } : {}) };
+  // Project links live on this host, like memory: only local bots get the section.
+  const projectsText = local && projects ? await projects(bot).catch((error: unknown) => { console.error("paseo-bots: couldn't build the Projects prompt", error); return null; }) : null;
+  const start: ChatStart = { ...(message !== undefined ? { message } : {}), ...(group && settings ? { team: { group, bots: settings.bots } } : {}), ...(projectsText ? { projects: projectsText } : {}) };
   // Another host's config isn't readable from here; Paseo gives agents its tools by default.
   const context = await promptContext(bot, local, library, local ? await paseoToolsOn(paseo, bot.provider) : true, start);
   return { systemPrompt: composeSystemPrompt(bot, context), sections: promptSections(bot, context) };
