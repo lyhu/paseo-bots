@@ -12,6 +12,7 @@ export interface AgentView {
   title?: string | null;
   archivedAt?: string | null;
   lastError?: string | null;
+  lastUserMessageAt?: string | null;
   labels?: Record<string, string>;
   workspaceId?: string | null;
   pendingPermissions?: { id: string; title?: string | null; name?: string | null; description?: string | null }[] | null;
@@ -47,7 +48,7 @@ export function nextState(row: Dispatch, observation: Observation, now: string):
       return lost ? { ...row, misses, state: "lost", stateReason: "The remote agent can't be found on its host." } : { ...row, misses };
     }
     case "host_offline": {
-      if (!["dispatched", "running", "needs_input"].includes(row.state)) return row;
+      if (!["dispatched", "running", "needs_input"].includes(row.state) && !(row.state === "unknown" && row.wake)) return row;
       return { ...row, state: "host_offline", stateReason: redactSecrets(observation.reason), offlineSince: row.offlineSince ?? now };
     }
     case "finished": {
@@ -68,7 +69,7 @@ export function nextState(row: Dispatch, observation: Observation, now: string):
       const agent = observation.agent;
       const status = agent.status ?? "idle";
       if (agent.archivedAt || status === "closed") {
-        return { ...row, ...online, state: "interrupted", stateReason: agent.archivedAt ? "The remote agent was archived." : "The remote agent was closed (its host restarted or the agent process exited) before it finished.", pendingPermission: null };
+        return { ...row, ...online, state: "interrupted", stateReason: agent.archivedAt ? "The remote agent was archived." : "The remote agent is closed. Turn completion could not be verified. Check its timeline before retrying.", pendingPermission: null };
       }
       const permission = permissionOf(agent);
       if (permission) return { ...row, ...online, state: "needs_input", pendingPermission: permission, stateReason: null };
@@ -155,7 +156,8 @@ export function reportText(row: Dispatch, kind: "state" | "offline" = "state"): 
 export function reportId(row: Dispatch, text: string, kind: "state" | "offline" = "state"): string {
   const hash = createHash("sha256").update(text).digest("hex").slice(0, 12);
   if (kind === "offline") return `pbw:${row.id}:offline:${row.offlineSince ?? ""}:${hash}`;
-  const event = createHash("sha256").update([row.followUps, row.state === "needs_input" ? row.pendingPermission?.id ?? "" : ""].join("\0")).digest("hex").slice(0, 8);
+  const request = row.state === "needs_input" ? row.pendingPermission?.id : null;
+  const event = createHash("sha256").update([request ? 0 : row.followUps, request ?? ""].join("\0")).digest("hex").slice(0, 8);
   return `pbw:${row.id}:${row.state}:${row.turns}:${event}:${hash}`;
 }
 
@@ -168,6 +170,13 @@ export function withReport(row: Dispatch, kind: "state" | "offline", now: string
   // Bound delivered history without consuming entries still in the outbox.
   const notices = [...row.notices, notice];
   return { ...row, notices: notices.filter((item, i) => i >= notices.length - 30 || (!item.sent && !item.orphaned)) };
+}
+
+/** Keep an unconfirmed create for label reconciliation for a day after the lost report. */
+export function canRecoverLost(row: Dispatch, now: number): boolean {
+  if (row.state !== "lost" || row.agentId) return false;
+  const lostAt = row.notices.find((notice) => notice.state === "lost")?.at ?? row.updatedAt;
+  return now - Date.parse(lostAt) < 24 * 60 * 60_000;
 }
 
 /**

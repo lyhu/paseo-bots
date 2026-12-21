@@ -88,7 +88,7 @@ async function collect(root: string, budget: ExportBudget, memoryOnly = false): 
         if (text === null) throw new Error(`A file disappeared during export: ${key}`);
         if (memoryOnly && /^memory\/log\/\d{4}-\d{2}-\d{2}\.md$/.test(key)) {
           // Older project names could span lines. Stop before the next log entry.
-          text = text.replace(/^- \d{2}:\d{2} · project "[^\n]*(?:\n(?!- \d{2}:\d{2} · )[^\n]*)*?" · (?:your agent|direct) · [^\n]*\n?/gm, "");
+          text = text.replace(/^- \d{2}:\d{2} · project "[^\n]*(?:\n(?!- \d{2}:\d{2} · )[^\n]*)*?" · (?:your agent|direct|user via panel) · [^\n]*\n?/gm, "");
           if (!text) continue;
         } else if (memoryOnly && containsProjectMemory(text)) continue;
         if (budget.files >= MAX_FILES) throw new Error(`The export has more than ${MAX_FILES} files. Remove unneeded files and try again.`);
