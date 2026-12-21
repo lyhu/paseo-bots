@@ -93,7 +93,7 @@ Provider 的选择顺序：任务里显式指定的 provider，其次是关联�
 
 先让构建器在 dev-node 和 prod-node 上分别打开 `/srv/ops`，关联给 Fleet Ops 并标明环境。每台要采集的主机都需要一个这样的项目，可复用已有工作区。目录不存在时按场景七准备。
 
-1. **现场采集。** 对 Shop Lead 说“请问 Fleet Ops，现场采集开发机和生产机当前的 hostname、uptime、df -h 和时间”。检查 `ask_bot` 交接卡，打开 Fleet Ops 的对话，核对两条 `delegate_task`、目标节点、采集时间和结果。两台主机的报告先到 Fleet Ops，它的回复再以 Completion update 回到 Shop Lead。中途回复可能只包含部分结果。
+1. **现场采集。** 对 Shop Lead 说“请问 Fleet Ops，现场采集开发机和生产机当前的 hostname、uptime、df -h 和时间”。检查 `ask_bot` 交接卡，打开 Fleet Ops 的对话，核对两条 `delegate_task`、目标节点、采集时间和结果。两台主机的报告先到 Fleet Ops，它的回复再以 Completion update 回到 Shop Lead。Fleet Ops 在这个对话里每结束一轮都会发一条：第一条通常只说明派发了什么，每份报告到达后的一轮才带结果；之后有人直接在这个对话里让 Fleet Ops 做事，也会继续发给 Shop Lead。
 2. **复用已知结果。** 让 Fleet Ops 用 `update_project_notes` 保存结果和时间。再请 Shop Lead 问 Fleet Ops “只按刚才的记录复述采集时间和磁盘结果，无需重新采集”。核对内容一致且无新增派发。未出现交接时，检查两个 Bot 是否都在本机、是否允许联系其他 Bot，并处理待确认请求。
 3. **集群运维。** 让构建器按 `cluster-ops` 模板提案创建 Cluster Ops，保存后将测试集群管理机的 ops 项目关联给它。记录测试用的只读 kubectl context 和命名空间。让 Shop Lead 问 Cluster Ops 哪些 Pod 未就绪，对照管理机上 `kubectl --context <测试上下文> -n <命名空间> get pods` 的实际输出。没有 Kubernetes 时可以关联一组测试机，逐台核对主机名和负载。模板中的只读指令仍需配合账号权限。
 
@@ -104,7 +104,7 @@ Provider 的选择顺序：任务里显式指定的 provider，其次是关联�
 | 列出整个机群的项目和负责人 | `fleet_overview`，核对在线状态、serverId 和归属 |
 | 在 test-node 上打开 /srv/billing 并关联给已创建的 Billing Lead | `create_project`，传 `host`、`path` 和 `link_to` |
 | 为 Shop Lead 的 shop@test 新建 hotfix 分支工作区 | `create_workspace`，传 `bot`、`project` 和 `branch`。先确认有关联、允许创建工作区，且仓库可建 worktree |
-| 在 test-node 的 billing 工作区开 Agent 核对目录 | `delegate_task`，给出 `host` 和明确的 `workspace` ID |
+| 在 test-node 的 billing 工作区开 Agent 核对目录 | `delegate_task`，给出 `host` 和 `workspace`。`workspace` 可写 ID、名称、完整目录、目录名（如 `billing`）或项目名；项目名只匹配主检出，不算 worktree。多个匹配时报 `AMBIGUOUS` 并列出 ID，找不到时报 `NO_WORKSPACE` 并列出该主机的工作区 |
 
 目录必须是节点上的绝对路径，不能用 `~`。目录不存在时，使用 `bootstrap: true` 派 setup agent 准备目录，可选无内嵌凭据的 `clone_url`。节点上需要已有可用工作区作为启动位置，否则先在节点创建目录并打开。等报告确认命令成功，再用同一 host、path 和 link_to 调用 `create_project` 完成关联。检查再次打开已有目录没有重复建工作区。setup agent 有派发记录和报告，不计入项目动态。setup agent 失败、被停止或丢失后，再次用同一 host 和 path 调用会以新的请求键另派一个，结果中注明是重试；上一个仍在运行时只回答“仍在进行”，不会重复派发。
 
@@ -123,6 +123,7 @@ Provider 的选择顺序：任务里显式指定的 provider，其次是关联�
 ## 10. 故障处理和数据边界
 
 - **节点离线或派发结果未知。** 控制端约每 20 秒对账。用 `list_my_agents` 查本地账本。`unknown` 或 `pending` 时先查原派发，等对账确认 ID。不要换键盲目重发。`request_key` 是可选项，复用派发需同一 Bot、发起对话、目标和请求键，保持任务内容一致。
+- **Bot 调不到 bots 工具。** Bot 必须运行在会把 MCP 工具交给 Agent 的 provider 上。如果 Bot 回复类似 “server bots is not allowed in this context”，说明当前 provider 或账号策略没有开放 MCP 工具（例如未登录的 antigravity），请换用支持 MCP 的 provider 或先完成登录，不要改动 provider 的安全设置去绕过。远端执行 Agent 不需要 bots 工具，可以继续使用这类 provider。
 - **报告找不到。** 报告发往原对话，不进 Inbox。原对话归档后，可在 **远程 Agent** 打开无法投递的报告。
 - **权限。** 新关联默认允许启动 Agent 和创建工作区。例外：某个副本已由其他 Bot 负责时，普通 Bot 自己关联它只得到只读关联，并提示由谁负责；需要时由用户在 **项目** 设置里打开权限。普通 Bot 不能通过重新关联增加现有关联的权限，也不能解除受限关联；它可以调低同时运行的 Agent 数，但不能调高，可以补填空着的 provider 或模型，但不能替换已设置的值。这些只有用户（面板）或机群管理员能改。请在关联时核对授权，在节点上配置实际访问控制。
 - **慢节点和丢失更正。** 还没拿到远端 Agent ID 的派发有 10 分钟宽限期，且在本进程创建调用返回前不会被对账判为丢失。已报告“找不到”的任务若后来在节点上出现，会补发一条更正报告并继续跟踪。

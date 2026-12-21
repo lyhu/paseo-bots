@@ -366,6 +366,17 @@ export const createWorkspace = defineTool({
     const link = resolveLink(await remote.links.forBot(target.id), project);
     if (!link.allow.includes("manage")) throw new RemoteError("NOT_ALLOWED", `${linkLabel(link)} doesn't allow creating workspaces.`);
     if (!link.rootPath) throw new RemoteError("NO_WORKSPACE", `${linkLabel(link)} has no project folder.`);
+    if (branch?.trim()) {
+      // Asking again for a branch that already has a workspace returns that workspace, instead of
+      // Paseo quietly cutting a renamed branch (hotfix-1) next to it.
+      const existing = await remote.hosts.use(link.serverId, async (api) => (await visibleWorkspaces(api, link.projectId)).find((workspace) => workspace.branch === branch.trim()));
+      if (existing) {
+        const name = workspaceName(existing);
+        const now = new Date().toISOString();
+        await remote.links.update(link.id, (current) => (current.workspaces.some((workspace) => workspace.id === existing.id) ? {} : { workspaces: [...current.workspaces, { id: existing.id, name, directory: existing.workspaceDirectory ?? null, branch: existing.branch ?? null, notes: purpose ?? "", firstSeenAt: now, lastSeenAt: now, archived: false }].slice(-100) }));
+        return `Workspace "${name}" [${existing.id}] in ${linkLabel(link)} is already on branch ${branch.trim()}; use it. No new workspace was created.`;
+      }
+    }
     const handle = await remote.hosts.use(link.serverId, (api) => api.workspaces.create({
       ...(title ? { title } : {}),
       source: branch
@@ -375,13 +386,16 @@ export const createWorkspace = defineTool({
     const snapshot = handle.current() ?? (await handle.refresh().catch(() => null));
     const name = snapshot?.title || snapshot?.name || title || handle.id;
     const now = new Date().toISOString();
-    const created = `Created workspace "${name}" [${handle.id}] in ${linkLabel(link)}${branch ? ` on branch ${branch}` : ""}.`;
+    // Paseo picks another branch name when the asked one already exists in git; say which one it used.
+    const actualBranch = snapshot?.branch ?? branch ?? null;
+    const renamed = branch && actualBranch && actualBranch !== branch ? ` (branch ${branch} already exists, so Paseo used ${actualBranch})` : "";
+    const created = `Created workspace "${name}" [${handle.id}] in ${linkLabel(link)}${actualBranch && branch ? ` on branch ${actualBranch}` : ""}${renamed}.`;
     try {
       const updated = await remote.links.update(link.id, (current) => ({ workspaces: [...current.workspaces.filter((workspace) => workspace.id !== handle.id), { id: handle.id, name, directory: snapshot?.workspaceDirectory ?? null, branch: snapshot?.branch ?? branch ?? null, notes: purpose ?? "", firstSeenAt: now, lastSeenAt: now, archived: false }].slice(-100) }));
       if (!updated) return `${created} The project was unlinked before notes could be saved.`;
       // The observer shouldn't report the bot's own workspace as someone else's.
       await remote.activity.change((state) => { const seen = state.seen[link.id]; if (seen && !seen.workspaces.includes(handle.id)) seen.workspaces.push(handle.id); });
-      await remote.record([{ botId: target.id, linkId: link.id, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, kind: "workspace_created", workspaceId: handle.id, workspaceName: name, agentId: null, source: "bot", title: `created workspace "${name}"${branch ? ` on branch ${branch}` : ""}`, summary: foldText(redactSecrets(purpose ?? ""), 800), at: now }]);
+      await remote.record([{ botId: target.id, linkId: link.id, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, kind: "workspace_created", workspaceId: handle.id, workspaceName: name, agentId: null, source: "bot", title: `created workspace "${name}"${branch && actualBranch ? ` on branch ${actualBranch}` : ""}`, summary: foldText(redactSecrets(purpose ?? ""), 800), at: now }]);
     } catch (error) {
       return `${created} Local records may be incomplete: ${redactSecrets(String(error))}. Do not recreate it.`;
     }

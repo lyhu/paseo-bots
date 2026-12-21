@@ -40,6 +40,8 @@ class FakeHost {
   sent: { agentId: string; text: string; options: unknown }[] = [];
   /** Messages waiting in agents' queues (Paseo's agent queue). */
   queued: { agentId: string; id: string; text: string }[] = [];
+  /** Git branches in the project folders; like Paseo, a worktree on an existing branch gets a "-1" name. */
+  gitBranches = new Set<string>(["main"]);
   /** Hold agent creates / agent lists until released, like a slow host. */
   createGate: Promise<void> | null = null;
   listGate: Promise<void> | null = null;
@@ -102,11 +104,16 @@ class FakeHost {
       providers: { snapshot: async () => ({ entries: [{ provider: "mock", enabled: true, models: [{ id: "mock-1", isDefault: true }] }] }) },
       workspaces: {
         list: async ({ filter }: { filter?: { projectId?: string } } = {}) => { host.check(); return { entries: host.workspaces.filter((workspace) => !filter?.projectId || workspace.projectId === filter.projectId) }; },
-        create: async ({ title, source }: { title?: string; source: { kind: string; path?: string; projectId?: string } }) => {
+        create: async ({ title, source }: { title?: string; source: { kind: string; path?: string; projectId?: string; branchName?: string } }) => {
           host.check();
           if (source.kind === "directory" && !host.projects.some((project) => project.projectRootPath === source.path) && !source.path?.startsWith("/exists")) throw new Error(`directory_not_found: Directory not found: ${source.path}`);
           const projectId = source.projectId ?? host.projects.find((project) => project.projectRootPath === source.path)?.projectId ?? host.addProject(source.path?.split("/").pop() ?? "managed", source.path ?? "/managed", null, []);
-          const workspace = { id: `w-${host.serverId}-${++host.seq}`, projectId, name: title ?? "ws", title: title ?? null, workspaceDirectory: source.path ?? "/managed", branch: null };
+          let branch: string | null = null;
+          if (source.kind === "worktree" && source.branchName) {
+            branch = host.gitBranches.has(source.branchName) ? `${source.branchName}-1` : source.branchName;
+            host.gitBranches.add(branch);
+          }
+          const workspace = { id: `w-${host.serverId}-${++host.seq}`, projectId, name: title ?? branch ?? "ws", title: title ?? null, workspaceDirectory: branch ? `/wt/${branch}` : source.path ?? "/managed", branch };
           host.workspaces.push(workspace);
           return { id: workspace.id, name: workspace.name, projectId, current: () => ({ ...workspace, projectDisplayName: title ?? null }), refresh: async () => workspace };
         },
@@ -675,6 +682,27 @@ describe("project tools", () => {
     await services.links.update(link.id, () => ({ allow: ["dispatch"] }));
     await expect(tool("create_workspace").run(args, builder)).rejects.toThrow("NOT_ALLOWED");
     expect(dev.workspaces).toHaveLength(4);
+  });
+
+  it("returns the workspace already on a branch instead of creating a renamed one, and names the branch Paseo used", async () => {
+    const { lead, services, dev } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    const first = await tool("create_workspace").run({ project: "shop@dev", branch: "hotfix-cart" }, lead);
+    expect(first).toContain('Created workspace "hotfix-cart"');
+    expect(first).toContain("on branch hotfix-cart.");
+    const count = dev.workspaces.length;
+    const again = await tool("create_workspace").run({ project: "shop@dev", branch: "hotfix-cart" }, lead);
+    expect(again).toContain("is already on branch hotfix-cart; use it");
+    expect(dev.workspaces).toHaveLength(count);
+    // Known to the host but not yet to the link: it's added to the link's workspaces.
+    const link = resolveLink(await services.links.forBot(LEAD.id), "dev");
+    await services.links.update(link.id, (current) => ({ workspaces: current.workspaces.filter((workspace) => workspace.name !== "hotfix-cart") }));
+    await tool("create_workspace").run({ project: "shop@dev", branch: "hotfix-cart" }, lead);
+    expect(resolveLink(await services.links.forBot(LEAD.id), "dev").workspaces.filter((workspace) => workspace.branch === "hotfix-cart")).toHaveLength(1);
+    // A git branch without a workspace: Paseo cuts a renamed branch, and the reply says so.
+    dev.gitBranches.add("release");
+    const renamed = await tool("create_workspace").run({ project: "shop@dev", branch: "release" }, lead);
+    expect(renamed).toContain("on branch release-1 (branch release already exists, so Paseo used release-1)");
   });
 
   it("keeps fleet tools to fleet admins and other bots' links to them", async () => {
