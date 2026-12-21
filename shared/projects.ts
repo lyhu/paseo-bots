@@ -115,12 +115,17 @@ export const DispatchSchema = z.object({
   task: z.string().max(2000).default(""),
   /** "bootstrap" for the agent that prepares a new project's folder. */
   purpose: z.enum(["task", "bootstrap"]).default("task"),
+  setup: z.object({ pathHash: z.string(), remoteHash: z.string().nullable() }).optional(),
   state: z.enum(DISPATCH_STATES),
   stateReason: z.string().nullable().default(null),
   /** Finished turns observed, part of the report id so identical replies still report. */
   turns: z.number().int().default(0),
   /** Follow-ups sent with message_agent, part of the report id so a repeated failure after a retry still reports. */
   followUps: z.number().int().default(0),
+  /** Message id to text digest, retained with the dispatch for keyed replays. */
+  followUpKeys: z.record(z.string(), z.object({ digest: z.string(), confirmed: z.boolean() })).optional(),
+  /** A wake whose remote turn has yet to be observed. */
+  wake: z.object({ previous: z.enum(["done", "failed"]), lastUserMessageAt: z.string().nullable() }).optional(),
   lastReply: z.string().max(8000).nullable().default(null),
   pendingPermission: z.object({ id: z.string(), title: z.string() }).nullable().default(null),
   misses: z.number().int().default(0),

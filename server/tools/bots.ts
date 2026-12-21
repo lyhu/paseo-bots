@@ -129,7 +129,7 @@ export const askBot = defineTool({
     request_key: z.string().trim().min(1).max(300).optional().describe("A stable key for this request. Reuse it exactly when retrying a lost response; choose a new key only for a new request."),
     task_id: z.string().regex(TASK_ID_PATTERN).optional().describe("Dispatch an existing task through the task channel instead of a plain ask. The task's target bot must be the one named here."),
     wait: z.boolean().optional().describe("Wait up to about 50 seconds for the answer (the default). With false, return at once and use check_chat later."),
-    notify: z.boolean().optional().describe("Send a completion update to this chat when the other bot finishes (default true), including after the wait times out. Set false to check manually."),
+    notify: z.boolean().optional().describe("Send a completion update to this chat when the other bot finishes (default true), including after the wait times out. Keep true for remote collection, even with wait enabled. Set false only for manual checks."),
   }),
   available: mayAsk,
   async run({ bot: wanted, message, chat_id: existingChatId, request_key, task_id, wait = true, notify = true }, caller) {
@@ -192,12 +192,13 @@ export const askBot = defineTool({
     const handoff: HandoffCard = { requesterBotId: bot.id, requesterAgentId: caller.agentId, targetBotId: target.id, targetAgentId: chatId, targetName: target.name.slice(0, 200), request: foldText(message, 600), createdAt: new Date().toISOString(), status: { state: "running", reply: "", error: null } };
     await publishHandoff(paseo, handoff);
     if (!confirmed) return `The follow-up to ${target.name} in chat ${chatId} could not be confirmed. It may already be running. Do not send it again; use check_chat with that id to check its status.`;
-    if (!wait) return `Asked ${target.name} in chat ${chatId}. Use check_chat with that id for the answer.`;
+    const manual = notify ? "" : " No completion update will arrive. Use check_chat to retrieve the result.";
+    if (!wait) return `Asked ${target.name} in chat ${chatId}.${manual || " Use check_chat with that id for the answer."}`;
     await paseo.agents.ref(chatId).waitForFinish(ASK_WAIT_MS).catch(() => null);
     try {
       const chat = await readChat(paseo, chatId);
       await publishHandoff(paseo, { ...handoff, status: { state: chat.state === "idle" ? "finished" : chat.state, reply: chat.reply.slice(0, 6000), error: chat.error?.slice(0, 1000) ?? null } });
-      return describeChat(chat, target.name, chatId);
+      return describeChat(chat, target.name, chatId) + (chat.state === "permission" || chat.state === "running" ? manual : "");
     } catch {
       // The task was accepted. Report its handle rather than inviting a second dispatch.
       return `Asked ${target.name} in chat ${chatId}, but its status could not be checked. Do not ask again; use check_chat with that id for the answer.`;
