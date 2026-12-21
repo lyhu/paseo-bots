@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import type { PluginScreenProps, PluginOpenScreenInput } from "@getpaseo/plugin/client";
+import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { copyText, SettingsAction, SettingsCard, useToast } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
@@ -59,7 +59,6 @@ const SETUP_PROMPT =
 
 interface BotsSurfaceProps extends PluginScreenProps {
   screen?: BotScreen;
-  openScreen?(input: PluginOpenScreenInput): void;
 }
 
 export function BotsSurface(props: BotsSurfaceProps) {

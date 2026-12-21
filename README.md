@@ -38,7 +38,7 @@ These screenshots show the earlier UI. The usage guide below describes the curre
 
 ## Install
 
-Requires Paseo **0.16.0 or later** on the host and connected clients, with plugins enabled and an agent provider configured. Install a published release with:
+Requires Paseo **0.22.1 or later** on the host and connected clients, with plugins enabled and an agent provider configured. Install a published release with:
 
 ```bash
 paseo plugin install npm:@oliexe/paseo-bots

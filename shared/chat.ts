@@ -26,8 +26,9 @@ const normalize = (path: string | null | undefined) => (path ?? "").replace(/\/+
 
 interface ChatWorkspace {
   background?: boolean;
-  projectId: string;
-  projectRootPath: string;
+  /** Null for a workspace that isn't in a project (Paseo 0.22+). */
+  projectId: string | null;
+  projectRootPath: string | null;
   workspaceDirectory?: string;
   title?: string | null;
 }
@@ -54,7 +55,7 @@ interface WorkspaceHandle {
 export interface ChatApi {
   readonly projects: { list(): Promise<{ projects: ChatWorkspace[] }> };
   readonly workspaces: {
-    list(options?: { filter: { includeBackground: boolean } }): Promise<{ entries: ChatWorkspace[] }>;
+    list(options: { filter: { includeBackground: boolean } }): Promise<{ entries: ChatWorkspace[] }>;
     ref(workspace: string | ChatWorkspace): WorkspaceHandle;
     open(path: string): Promise<WorkspaceHandle>;
     create(options: { title: string; background: true; source: { kind: "directory"; path: string; projectId?: string } }): Promise<WorkspaceHandle>;
@@ -70,11 +71,11 @@ export interface ChatApi {
  */
 async function botsProjectId(api: ChatApi, root: string): Promise<string> {
   const { projects } = await api.projects.list();
-  const existing = projects.find((project) => normalize(project.projectRootPath) === normalize(root));
-  if (existing) return existing.projectId;
+  const existing = projects.find((project) => project.projectId && normalize(project.projectRootPath) === normalize(root));
+  if (existing?.projectId) return existing.projectId;
   const rootWorkspace = await api.workspaces.open(root);
   const snapshot = rootWorkspace.current() ?? (await rootWorkspace.refresh());
-  if (!snapshot) throw new Error("Paseo didn't register the Bots project.");
+  if (!snapshot?.projectId) throw new Error("Paseo didn't register the Bots project.");
   await rootWorkspace.archive().catch(() => undefined);
   return snapshot.projectId;
 }

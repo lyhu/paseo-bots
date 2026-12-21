@@ -89,8 +89,8 @@ export function useHostWorkspaces(host: BotHost) {
       const result = await host.api!.workspaces.list();
       return result.entries.map((workspace) => ({
         id: workspace.id,
-        label: workspace.title || `${workspace.projectDisplayName} · ${workspace.name}`,
-        directory: workspace.workspaceDirectory ?? workspace.projectRootPath,
+        label: workspace.title || (workspace.projectDisplayName ? `${workspace.projectDisplayName} · ${workspace.name}` : workspace.name),
+        directory: workspace.workspaceDirectory ?? workspace.projectRootPath ?? "",
       }));
     },
   });
