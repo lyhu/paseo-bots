@@ -85,7 +85,7 @@ export function ProjectsSection({ colors, bot, localHost, onPatch }: PanelProps)
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title={tr("Project activity")} info={tr("What happened in the linked projects, by the bot's agents or by people working on the hosts directly. It also goes into the bot's daily log and project memory.")}>
+      <SettingsSection title={tr("Project activity")} info={tr("Activity in linked projects from the bot, the settings panel, or people working directly on the hosts. It also goes into the bot's daily log and project memory.")}>
         <SettingsCard>
           {query.data && activity.length === 0 ? <CardNote colors={colors} text={tr("Nothing recorded yet")} /> : null}
           {activity.slice(0, 15).map((entry) => (
@@ -105,8 +105,8 @@ export function ProjectsSection({ colors, bot, localHost, onPatch }: PanelProps)
       {selected ? (
         <Modal title={selected.title} open onOpenChange={(value) => !value && setAgent(null)}>
           <Modal.Content>
-            <Text selectable style={{ fontSize: ui(13), color: colors.foregroundMuted }}>{[selected.hostLabel || selected.serverId, selected.workspaceName, selected.agentId, selected.state].filter(Boolean).join(" · ")}</Text>
-            {selected.pendingPermission ? <Alert colors={colors} variant="warning" description={selected.pendingPermission.title} /> : null}
+            <Text selectable style={{ fontSize: ui(13), color: colors.foregroundMuted }}>{[selected.hostLabel || selected.serverId, selected.workspaceName, selected.id, selected.agentId, selected.state].filter(Boolean).join(" · ")}</Text>
+            {selected.pendingPermission ? <Alert colors={colors} variant="warning" description={selected.pendingPermission.id ? `${selected.pendingPermission.title} [request ${selected.pendingPermission.id}]` : selected.pendingPermission.title} /> : null}
             {selected.stateReason ? <Alert colors={colors} description={selected.stateReason} /> : null}
             {selected.lastReply ? <Text selectable style={{ fontSize: ui(14), color: colors.foreground }}>{selected.lastReply}</Text> : null}
             {selected.notices.filter((notice) => notice.orphaned).map((notice) => (
@@ -127,11 +127,12 @@ function statusLabel(status: ProjectLink["status"]): string {
 
 function ActivityRow({ colors, entry }: { colors: Colors; entry: Activity }) {
   const { locale } = useI18n();
+  const source = { panel: "by the user in the panel", bot: "by the bot", direct: "directly on the host" }[entry.source];
   const where = `${entry.projectName || "?"}@${entry.env || entry.hostLabel}`;
   return (
     <View style={{ paddingVertical: 10, paddingHorizontal: 16, gap: 2 }}>
       <Text style={{ fontSize: ui(13), color: colors.foreground }} numberOfLines={2}>{`${where} · ${entry.title}`}</Text>
-      <Text style={{ fontSize: ui(12), color: colors.foregroundMuted }} numberOfLines={2}>{[formatRelativeTime(entry.at, locale), entry.source === "direct" ? translate(locale, "directly on the host") : translate(locale, "by the bot"), entry.summary].filter(Boolean).join(" · ")}</Text>
+      <Text style={{ fontSize: ui(12), color: colors.foregroundMuted }} numberOfLines={2}>{[formatRelativeTime(entry.at, locale), translate(locale, source), entry.summary].filter(Boolean).join(" · ")}</Text>
     </View>
   );
 }
