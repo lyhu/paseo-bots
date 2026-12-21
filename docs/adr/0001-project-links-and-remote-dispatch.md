@@ -36,3 +36,27 @@ Paseo 0.22.1 的公开 SDK 已经提供 `hosts.list()` / `hosts.client(serverId)
   - 用户在节点上直接继续一个"已结束"的派发 agent，账本不再跟踪（observer 只记 agent 级的开始 / 结束）。
   - observer 有约 60 秒延迟；watcher 对账周期 20 秒。
   - 报告进入 bot chat，不进入 Inbox。
+
+## Appendix: original requirements (verbatim, Chinese)
+
+The decisions above answer the following request from the user (the `/goal` that started this work), quoted verbatim. Earlier background: the user first asked for an analysis of Orca Bots and a migration plan for bot-to-bot messaging and cross-host command in paseo-bots; that analysis and the handoff document live outside this repository (`/Users/lyhu/project/paseo-space/bots-v1/交接文档-质检用.md`).
+
+```text
+/goal 请自行决策（三思而后行）并实施以下全部工作，包括写文档、改代码、做实验等，不需要再咨询我。
+
+交付目标：一个功能完善、符合我的需求、符合业界规范、功能强大的 paseo-bots 插件，必须好用易用，配套一份简单的说明文档即可上手使用。paseo-bots 内部的逻辑你可以全局重构。
+
+核心需求：
+1. 一个 bot 负责一个项目；同时存在多个 bot，例如一个研发项目负责人 bot、所有 paseo 机器的运维负责人 bot、一个集群运维负责人 bot。
+2. 一个项目会分布在多个服务器节点上（如开发、测试、生产各自在不同节点），每个节点都部署了 paseo，并有对应的 project、workspace。
+3. 创建项目负责人 bot（可通过内置的“创建 bot 的 bot”来创建）：告知需求后，它能自动到每台 host 上找到相关的 project，并与该负责人 bot 关联起来。
+4. 我日常只与具体的负责人 bot 交流，由它通过 paseo 内部机制到不同服务节点创建 agent、执行任务、反馈任务进度。
+5. 该项目的经验和核心上下文要保存到记忆中，例如某个 project｜workspace 是什么功能、能干什么，负责人 bot 都要记得。
+6. 特殊情况仍可进入具体 project 创建 workspace，或在 workspace 创建 agent 对话；但这些信息也要进入所关联的负责人 bot 的记忆。
+7. 内置的“创建 bot 的 bot”：与它对话时，可以到不同服务器节点上创建 project、创建 workspace、创建 agent 会话。
+8. 不同 bot 之间可以对话：例如项目 bot 去找运维 bot 了解当前服务器集群情况；运维 bot 若已知情况就立即告知项目 bot，若不清楚，就现场指挥不同功能服务器上的 project 创建 agent 会话，立即搜集服务器环境。
+
+总目标：解决我与单点项目交互的问题、项目总体情况的记忆同步，以及不同 bot（项目）之间的沟通协调。若你认为有考虑不完善之处，可从专业角度补充。
+
+验收（仓库内未发现标准验证命令，请以可人工核对的现象为准）：说明文档能让新用户按步骤完成上述场景；创建负责人 bot 后能自动发现并关联各节点上的 project；与负责人 bot 对话能驱动远端节点创建 agent 并回传进度；记忆能跨节点保存并复用项目上下文；bot 间对话（项目 bot ↔ 运维 bot）可跑通，含运维 bot 现场搜集环境的路径。
+```
