@@ -106,7 +106,7 @@ npx vitest run tests/projects* tests/chat-placement.test.ts --reporter=verbose
 
 ## 6. 第二轮验收修订（分支 `fix/projects-qa-r2`）
 
-独立验收给出“有条件通过”后，在 `fix/projects-qa-r2`（起点 `main@f603ce4`）上修订，尚未合入 `main`，未推送。
+独立验收给出“有条件通过”后，在 `fix/projects-qa-r2`（起点 `main@f603ce4`）上修订，已以 fast-forward 合入本地 `main`（`f603ce4..c51a494`），未推送。
 
 | 提交 | 内容 |
 | --- | --- |
