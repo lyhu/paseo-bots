@@ -116,8 +116,37 @@ npx vitest run tests/projects* tests/chat-placement.test.ts --reporter=verbose
 
 **自动化。** `npm run typecheck` 退出码 0；`npm test` 95 个文件、1013 个用例全部通过。新增回归集中在 `tests/projects.test.ts` 的 `acceptance review regressions` 及 `tests/projects-panel*.test.ts(x)`。
 
-**实机 E2E（第二轮）。** 三个隔离 daemon：A `127.0.0.1:6811`（控制端，装插件）、B `6812`（dev-node）、C `6813`（prod-node），全程未接触 6767。驱动与证据在 `/Users/lyhu/project/paseo-space/bots-v1/e2e-v2/`，最终一次完整运行为 `logs/final-run4-{transcript.md,checks.ndjson,vitest-run.log}`：50 项检查全部通过，覆盖 8 条需求和第二轮全部修复项。
+**实机 E2E（第二轮）。** 三个隔离 daemon：A `127.0.0.1:6811`（控制端，装插件）、B `6812`（dev-node）、C `6813`（prod-node），全程未接触 6767。驱动与证据在 `/Users/lyhu/project/paseo-space/bots-v1/e2e-v2/`，最终一次完整运行为 `logs/final-run4-{transcript.md,checks.ndjson,vitest-run.log}`：50 项脚本断言通过。部分检查只匹配文本或汇总计数，不能单独证明执行地点、测试成功、审批对应关系、两节点独立采集或停止后队列清空。第三轮证据见下。
 
 - 远端执行 Agent 与“有人直接在节点开的 Agent”使用真实模型 `antigravity/gemini-4-neon`，测试输出、主机信息、git remote 均为真实命令结果。
 - Bot 本身用确定性 mock ACP（消息中的 `CALL bots <tool> <json>` 调真实插件工具）。原因：本机 antigravity provider 不向 Agent 暴露任何 MCP 工具（`server bots is not allowed in this context`，见 `logs/agy-mcp-blocked.txt`），属 provider 访问策略，未绕过。因此“Bot 用自然语言自主选择工具”“运维 Bot 已知时直接回答”仍未用真实模型验证，需在支持 MCP 的 provider 上补测。
 - 三个节点在同一台机器上，主机名相同（agy-docker），不能证明真实跨网络部署；真实 UI 未在浏览器中验证，依赖渲染测试。
+
+## 7. 第三轮修订与验收（2026-12-21）
+
+基于 9802e9a 的工作树，见[修订计划](superpowers/plans/2026-12-21-projects-qa-r3.md)。同第 3 节执行类型检查和全量测试，95 个文件、1045 个用例通过。新增用例主要验证权限、并发、状态不确定、节点路由、工作区和模型选择。受控竞态和时间推进以单元测试为准。
+
+本机证据目录为 /Users/lyhu/project/paseo-space/bots-v1/e2e-v3/。分阶段重载本地插件，A/B/C 分别监听回环地址 16811/16812/16813。real.mjs 使用独立的 Paseo 0.22.1、Codex gpt-6.2-sol 和测试 Git 仓库。用户提供自然语言、确认提案和审批工具。logs/actions.ndjson 保存操作，logs/ 下以会话 UUID 开头的 JSON 保存时间线。在证据目录运行 python3 verify.py 可离线复查关键断言。不要将含会话内容的原始日志公开。
+
+| 原始需求 | 实现和现场证据（会话前缀） | 边界 |
+|---|---|---|
+| 1 多负责人 | 构建器 08077 提案创建 Shop Lead、Fleet Ops、Cluster Ops | 需用户批准 |
+| 2 多副本 | 按 Git remote 分组，项目账本中 shop 三副本和 ops 三关联 | 同机独立目录和节点 |
+| 3 发现与关联 | 08077 自主发现和关联，创建后经追问继续 | 未证明单轮无人干预完成 |
+| 4 远端执行 | c7c6 → f1e69 在开发目录跑测试，退出 0、通过 2 项。7c39 → 0820 断言失败，退出 1 并回传 ERR_ASSERTION | done 只表示轮次结束 |
+| 5 记忆 | 项目和工作区笔记，新会话 7c2d 无工具复述标记和测试命令 | 未做长期保留测试 |
+| 6 直接操作 | 在 B 通过 SDK 创建 qa-direct 和 f669，核对活动账本和每日日志 | 未用宿主 UI 手动创建 |
+| 7 构建器 | 08077 打开已有目录、两次 qa-reuse 返回同一 ID、按 shop 目录派到生产副本 a90e | 空目录克隆失败和并发建分支由自动化覆盖 |
+| 8 跨 Bot | cd99 → f04e 查询管理节点，eee1、c6e4 各取本地标记、时间和磁盘用量，32870 无工具复述并回传 cc809 | 管理节点为测试目录，未连接真实集群 |
+
+停止验证见 logs/stop-r3.log，真实节点同键两次追加仅排队一条，停止后队列为空、远端 idle。恢复验证用独立账本模拟缺失 Agent ID，按真实节点标签找回 f1e69，核对 lost、更正和 done。两项直接调用派发模块，未模拟真实网络分区。
+
+浏览器证据位于 browser/run-TunIhM/。Chrome 渲染真实面板组件，检查 390 和 800 宽度、无效输入拦截、合法值写入及重开。宿主容器为模拟，未验证完整应用的插件加载、登录和真实 RPC。driver.test.ts 是另备的 Linux 隔离脚本，本机未跑该脚本。
+
+**实测中发现并复测的差异**
+
+1. 0da274ad 自行关闭通知，审批后未自动取回结果。工具说明已建议现场采集使用异步通知。03439983 打开了通知，但生产 Agent 2610 错把来源主机当成执行环境，负责人如实报告缺项。
+2. 普通任务提示补充目标节点和当前工作区。重载后 bfebc423 自主使用 wait=false、notify=true，b942df23 派发 e1d38315 和 7d3d7c68，批准后在两个目录分别执行 cat 和 date。负责人自动汇总 dev-8C476CEE（21:17:33 CST）和 prod-F1ABBFE8（21:17:39 CST）。此次 Fleet Ops 的任务正文也强调直接执行，不能把成功完全归因于提示改动。
+3. logs/restart-b.log 记录同一 serverId 在线、离线、重新在线。B 重启后已完成的 Agent 也会显示 closed。此前断言模拟丢失后一定找回 done 在重启后失败。真实账本仍为 done，独立丢失账本仅能确认 interrupted。最后修订中断提示，分别保留重启前后两种断言。该提示用新源码直连重启后的节点验证，未重跑全部模型场景。
+
+**发布判断** 本机限定试用通过。规模化上线前需在独立机器上验证真实网络中断、重连、权限和长任务恢复，并在完整宿主 UI 验证插件加载、关联、审批及重开。目标 provider 需实测开放所用 MCP 工具。记录的模型行为不保证其他模型或每一轮都选择相同工具。

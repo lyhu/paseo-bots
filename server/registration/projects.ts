@@ -78,7 +78,7 @@ export function registerProjects(server: PluginServerContext, { host, attach }: 
     const remote = host.requireRemote();
     const link = await remote.links.get(id);
     if (!link) return { ok: true };
-    await remote.unlink(await localBot(link.botId), id);
+    await remote.unlink(await localBot(link.botId), id, false, true);
     remote.touch(link.botId);
     return { ok: true };
   });
