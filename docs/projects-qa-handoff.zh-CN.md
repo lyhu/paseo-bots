@@ -103,3 +103,21 @@ npx vitest run tests/projects* tests/chat-placement.test.ts --reporter=verbose
 4. **真实模型及 UI。** 如果另获实机测试授权，按指南用纯自然语言创建负责人，不注入 CALL 或预设结果。分别验证项目负责人、机群运维、集群运维，检查已有答案时没有新派发，缺信息时在正确节点现场采集。另查实际 UI 长文本、错误、权限卡片和远程审批。没有运行的场景一律注明未验证。
 
 请按 8 条需求分别报告实现、实测证据与缺口。问题按阻断、重要、一般、建议分级，写清文件行号、可复现步骤、预期与实际、影响及修复建议。最后给出通过、有条件通过或不通过的独立结论。
+
+## 6. 第二轮验收修订（分支 `fix/projects-qa-r2`）
+
+独立验收给出“有条件通过”后，在 `fix/projects-qa-r2`（起点 `main@f603ce4`）上修订，尚未合入 `main`，未推送。
+
+| 提交 | 内容 |
+| --- | --- |
+| `c3c4f05` | 同标题第二次审批、追加消息后同样的失败都会再报告（报告 ID 含 followUps 与审批请求 ID）；未确认创建有 10 分钟宽限，创建中不判丢失，丢失后出现会补发更正；唤醒已结束 Agent 计入并发上限；stop 撤回排队追加消息；固定 provider 不可用报 `NO_PROVIDER`，不提供的模型忽略并说明；未知主机报 `NO_HOST`；普通 Bot 不能调高上限或替换已设 provider/model；他人已负责的副本只得只读；bootstrap 重试换新请求键；面板新增上限、provider、model 字段，面板 RPC 仅限本机 Bot |
+| `efc67bc` | 构建器用 `host` 派发时，`workspace` 可写目录名或项目名（项目名只匹配主检出）；找不到时列出该主机的工作区 |
+| `7fa0749` | `create_workspace` 遇到已有工作区的分支时直接返回该工作区；Paseo 因分支已存在改用 `-1` 名称时如实说明 |
+
+**自动化。** `npm run typecheck` 退出码 0；`npm test` 95 个文件、1013 个用例全部通过。新增回归集中在 `tests/projects.test.ts` 的 `acceptance review regressions` 及 `tests/projects-panel*.test.ts(x)`。
+
+**实机 E2E（第二轮）。** 三个隔离 daemon：A `127.0.0.1:6811`（控制端，装插件）、B `6812`（dev-node）、C `6813`（prod-node），全程未接触 6767。驱动与证据在 `/Users/lyhu/project/paseo-space/bots-v1/e2e-v2/`，最终一次完整运行为 `logs/final-run4-{transcript.md,checks.ndjson,vitest-run.log}`：50 项检查全部通过，覆盖 8 条需求和第二轮全部修复项。
+
+- 远端执行 Agent 与“有人直接在节点开的 Agent”使用真实模型 `antigravity/gemini-4-neon`，测试输出、主机信息、git remote 均为真实命令结果。
+- Bot 本身用确定性 mock ACP（消息中的 `CALL bots <tool> <json>` 调真实插件工具）。原因：本机 antigravity provider 不向 Agent 暴露任何 MCP 工具（`server bots is not allowed in this context`，见 `logs/agy-mcp-blocked.txt`），属 provider 访问策略，未绕过。因此“Bot 用自然语言自主选择工具”“运维 Bot 已知时直接回答”仍未用真实模型验证，需在支持 MCP 的 provider 上补测。
+- 三个节点在同一台机器上，主机名相同（agy-docker），不能证明真实跨网络部署；真实 UI 未在浏览器中验证，依赖渲染测试。

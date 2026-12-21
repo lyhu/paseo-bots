@@ -103,7 +103,7 @@ Provider 的选择顺序：任务里显式指定的 provider，其次是关联�
 | --- | --- |
 | 列出整个机群的项目和负责人 | `fleet_overview`，核对在线状态、serverId 和归属 |
 | 在 test-node 上打开 /srv/billing 并关联给已创建的 Billing Lead | `create_project`，传 `host`、`path` 和 `link_to` |
-| 为 Shop Lead 的 shop@test 新建 hotfix 分支工作区 | `create_workspace`，传 `bot`、`project` 和 `branch`。先确认有关联、允许创建工作区，且仓库可建 worktree |
+| 为 Shop Lead 的 shop@test 新建 hotfix 分支工作区 | `create_workspace`，传 `bot`、`project` 和 `branch`。先确认有关联、允许创建工作区，且仓库可建 worktree。该分支已有工作区时直接返回它，不新建；分支已存在但没有工作区时，Paseo 会改用 `分支名-1` 之类的新名字，结果中会写明实际分支 |
 | 在 test-node 的 billing 工作区开 Agent 核对目录 | `delegate_task`，给出 `host` 和 `workspace`。`workspace` 可写 ID、名称、完整目录、目录名（如 `billing`）或项目名；项目名只匹配主检出，不算 worktree。多个匹配时报 `AMBIGUOUS` 并列出 ID，找不到时报 `NO_WORKSPACE` 并列出该主机的工作区 |
 
 目录必须是节点上的绝对路径，不能用 `~`。目录不存在时，使用 `bootstrap: true` 派 setup agent 准备目录，可选无内嵌凭据的 `clone_url`。节点上需要已有可用工作区作为启动位置，否则先在节点创建目录并打开。等报告确认命令成功，再用同一 host、path 和 link_to 调用 `create_project` 完成关联。检查再次打开已有目录没有重复建工作区。setup agent 有派发记录和报告，不计入项目动态。setup agent 失败、被停止或丢失后，再次用同一 host 和 path 调用会以新的请求键另派一个，结果中注明是重试；上一个仍在运行时只回答“仍在进行”，不会重复派发。
