@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { BOT_LABEL } from "../shared/bot";
-import { DISPATCH_LABEL, DISPATCHED_BY_LABEL, ORIGIN_LABEL, PURPOSE_LABEL, groupName, guessEnv, matchScore, projectGroup, type Dispatch, type ProjectCandidate } from "../shared/projects";
+import { DispatchSchema, DISPATCH_LABEL, DISPATCHED_BY_LABEL, ORIGIN_LABEL, PURPOSE_LABEL, groupName, guessEnv, matchScore, projectGroup, type Dispatch, type ProjectCandidate } from "../shared/projects";
 import { bestGroup, groupCandidates, parseCandidateRef } from "../server/remote/discovery";
 import { resolveLink, startDispatch, messageDispatch, stopDispatch } from "../server/remote/dispatch";
 import { RemoteError, classifyRemoteError } from "../server/remote/hosts";
@@ -125,10 +125,10 @@ class FakeHost {
         }),
       },
       agents: {
-        list: async ({ filter }: { filter?: { labels?: Record<string, string> } } = {}) => {
+        list: async ({ filter, page }: { filter?: { labels?: Record<string, string> }; page?: { limit?: number } } = {}) => {
           host.check();
           const wanted = Object.entries(filter?.labels ?? {});
-          return { entries: [...host.agents.values()].filter((agent) => wanted.every(([key, value]) => agent.labels[key] === value)).map((agent) => ({ agent: host.snapshot(agent), project: null })) };
+          return { entries: [...host.agents.values()].filter((agent) => wanted.every(([key, value]) => agent.labels[key] === value)).slice(0, page?.limit ?? 200).map((agent) => ({ agent: host.snapshot(agent), project: null })) };
         },
         ref: (agentId: string) => ({
           refresh: async () => { host.check(); const agent = host.agents.get(agentId); return agent ? { agent: host.snapshot(agent) } : null; },
@@ -273,6 +273,16 @@ describe("dispatch states", () => {
     expect(reportText(after)).toContain("[Remote agent report");
   });
 
+  it("does not discard an undelivered notice after 30 more reports", () => {
+    let dispatch = row();
+    for (let turns = 1; turns <= 31; turns++) {
+      dispatch = withReport({ ...dispatch, state: "done", turns }, "state", now);
+    }
+    const notices = DispatchSchema.parse(dispatch).notices;
+    expect(notices).toHaveLength(31);
+    expect(notices[0].text).toContain("turn 1)");
+  });
+
   it("derives the same identity for the same request", () => {
     const a = dispatchIdentity({ botId: "b", chatId: "c", target: "t", requestKey: "k" });
     expect(a).toEqual(dispatchIdentity({ botId: "b", chatId: "c", target: "t", requestKey: "k" }));
@@ -301,6 +311,8 @@ describe("project discovery", () => {
 
   it("guesses env and scores names", () => {
     expect(guessEnv("prod-1")).toBe("prod");
+    expect(guessEnv("pre-prod-1")).toBe("staging");
+    expect(guessEnv("dev-box", "/srv/shop", "production")).toBe("dev");
     expect(guessEnv("box", "/home/dev/shop")).toBe("dev");
     expect(guessEnv("qa_server")).toBe("test");
     expect(guessEnv("worker-7")).toBe("");
@@ -355,9 +367,9 @@ describe("project links and remote dispatch", () => {
     expect(prompt).toContain("shop@dev");
     expect(prompt).toContain("development copy");
     expect(await services.prompt(OPS)).toBeNull();
-    // A deleted bot's links go away; an unreadable (empty) bot list never wipes them.
-    expect(await services.links.pruneBots(new Set([LEAD.id, OPS.id]))).toBe(0);
-    expect(await services.links.pruneBots(new Set([OPS.id]))).toBe(2);
+    // Pruning returns the links whose observer state should be removed.
+    expect(await services.links.pruneBots(new Set([LEAD.id, OPS.id]))).toEqual([]);
+    expect(await services.links.pruneBots(new Set([OPS.id]))).toEqual(result.linked.map((link) => link.id));
     expect(await services.links.forBot(LEAD.id)).toHaveLength(0);
     await services.link(LEAD, group.copies.map((copy) => ({ ref: `${copy.serverId}:${copy.projectId}` })));
     await services.writeMemory(LEAD.id);
@@ -492,6 +504,153 @@ describe("project links and remote dispatch", () => {
 describe("project tools", () => {
   const tool = (name: string) => PROJECT_TOOLS.find((entry) => entry.name === name)!;
 
+  function callers() {
+    const env = setup();
+    const host = Object.assign(Object.create(null), env.host as object, { requireRemote: () => env.services }) as never;
+    const caller = (bot: typeof LEAD, agentId: string) => ({ bot, agentId, host, relay: null as never });
+    return { ...env, lead: caller(LEAD, "chat-lead"), builder: caller(BUILDER, "chat-builder") };
+  }
+
+  it("keeps older active dispatches in list_my_agents past 40 newer results", async () => {
+    const { lead, services } = callers();
+    const updatedAt = new Date().toISOString();
+    await services.dispatches.change((rows) => {
+      rows.push(row({ updatedAt }));
+      for (let i = 0; i < 41; i++) rows.push(row({ id: "dsp_" + String(i).padStart(16, "0"), updatedAt, state: "done" }));
+    });
+    expect(await tool("list_my_agents").run({}, lead)).toContain(row().id);
+  });
+
+  it("requires ids for ambiguous project copies, hosts, workspaces and bots", async () => {
+    const { lead, builder, services, dev, world } = callers();
+    dev.workspaces[1]!.title = "main";
+    await tool("link_projects").run({ query: "shop" }, lead);
+    const links = await services.links.forBot(LEAD.id);
+    expect(() => resolveLink(links.map((link) => ({ ...link, env: "test" })), "shop@test")).toThrow("AMBIGUOUS");
+    expect(() => resolveLink(links.map((link) => ({ ...link, hostLabel: "box" })), "shop@box")).toThrow("AMBIGUOUS");
+    await expect(tool("delegate_task").run({ project: "dev", workspace: "main", task: "x" }, lead)).rejects.toThrow("AMBIGUOUS");
+    await expect(tool("update_project_notes").run({ project: "dev", default_workspace: "main" }, lead)).rejects.toThrow("AMBIGUOUS");
+    await expect(tool("delegate_task").run({ host: dev.label, workspace: "main", task: "x" }, builder)).rejects.toThrow("AMBIGUOUS");
+    await expect(tool("delegate_task").run({ host: dev.label, project: "prod", task: "x" }, lead)).rejects.toThrow("INVALID");
+    world.add(new FakeHost("srv-d", dev.label));
+    await expect(tool("create_project").run({ host: dev.label, path: "/exists/new" }, builder)).rejects.toThrow("AMBIGUOUS");
+    const duplicate = { ...builder, host: { ...(builder.host as object), bots: async () => [LEAD, { ...OPS, name: LEAD.name }] } as never };
+    await expect(tool("create_project").run({ host: dev.serverId, path: "/exists/new", link_to: LEAD.name }, duplicate)).rejects.toThrow("AMBIGUOUS");
+    expect(dev.projects).toHaveLength(1);
+    expect(dev.creates).toHaveLength(0);
+  });
+
+  it("requires explicit refs for same-folder copies without a shared remote", async () => {
+    const { lead, dev, prod, services } = callers();
+    dev.addProject("local", "/dev/local", null);
+    prod.addProject("local", "/prod/local", null);
+    const reply = await tool("link_projects").run({ query: "local" }, lead);
+    expect(reply).toContain("srv-b:p-srv-b-local");
+    expect(reply).toContain("srv-c:p-srv-c-local");
+    expect(await services.links.forBot(LEAD.id)).toHaveLength(0);
+  });
+
+  it("does not claim notes were saved after the link disappeared", async () => {
+    const { lead, services } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    services.links.update = async () => null;
+    await expect(tool("update_project_notes").run({ project: "dev", notes: "x" }, lead)).rejects.toThrow("NOT_LINKED");
+  });
+
+  it("refuses unavailable explicit providers and prevents restricted link removal", async () => {
+    const { lead, dev } = callers();
+    await tool("link_projects").run({ projects: [{ ref: "srv-b:p-srv-b-shop", allow: ["dispatch"] }] }, lead);
+    await expect(tool("delegate_task").run({ task: "x", provider: "missing" }, lead)).rejects.toThrow("NO_PROVIDER");
+    expect(dev.creates).toHaveLength(0);
+    await expect(tool("unlink_project").run({ project: "dev", force: true }, lead)).rejects.toThrow("NOT_ALLOWED");
+  });
+
+  it("leaves uncertain dispatches reconcilable and archives a previously stopped agent on request", async () => {
+    const { lead, services, dev } = callers();
+    const pending = row({ state: "unknown", agentId: null, createdAt: new Date().toISOString() });
+    await services.dispatches.change((list) => list.push(pending));
+    await expect(tool("stop_agent").run({ agent: pending.id, archive: true }, lead)).rejects.toThrow("OUTCOME_UNKNOWN");
+    expect((await services.dispatches.get(pending.id))?.state).toBe("unknown");
+    for (let i = 0; i < 200; i++) dev.addAgent({ workspaceId: "w1", labels: { [ORIGIN_LABEL]: "srv-a", [DISPATCH_LABEL]: `other-${i}` } });
+    const agent = dev.addAgent({ workspaceId: "w1", status: "running", labels: { [DISPATCH_LABEL]: pending.id, [ORIGIN_LABEL]: "srv-a" } });
+    await services.watcher.tick();
+    expect((await services.dispatches.get(pending.id))?.agentId).toBe(agent.id);
+    await tool("stop_agent").run({ agent: pending.id }, lead);
+    await tool("stop_agent").run({ agent: pending.id, archive: true }, lead);
+    expect(agent.archivedAt).toBeTruthy();
+  });
+
+  it("reports to the originating chat when another chat checks, and guards follow-ups", async () => {
+    const { lead, services, dev, world } = callers();
+    const agent = dev.addAgent({ workspaceId: "w1", reply: "Bearer abcdefghijklmnopqrstuvwxyz0123" });
+    const dispatch = row({ agentId: agent.id, createdAt: new Date().toISOString() });
+    await services.dispatches.change((list) => list.push(dispatch));
+    const other = { ...lead, agentId: "chat-other" };
+    const checked = await tool("check_agent").run({ agent: dispatch.id }, other);
+    expect(checked).toContain("[redacted]");
+    expect(world.self.sent).toHaveLength(1);
+    expect(world.self.sent[0]?.agentId).toBe(lead.agentId);
+    expect(JSON.stringify([await services.dispatches.all(), world.self.sent, await services.activity.forBot(LEAD.id)])).not.toContain("abcdefghijklmnopqrstuvwxyz");
+    await expect(tool("message_agent").run({ agent: dispatch.id, message: "continue" }, lead)).rejects.toThrow("NOT_ALLOWED");
+    await services.dispatches.patch(dispatch.id, (current) => ({ ...current, linkId: null }));
+    await expect(tool("message_agent").run({ agent: dispatch.id, message: "continue" }, lead)).rejects.toThrow("NOT_ALLOWED");
+    expect(dev.sent).toHaveLength(0);
+  });
+
+  it("honors linked permissions even when an admin targets a workspace by host", async () => {
+    const { builder, dev } = callers();
+    await tool("link_projects").run({ projects: [{ ref: "srv-b:p-srv-b-shop", allow: ["manage"] }] }, builder);
+    await expect(tool("delegate_task").run({ host: dev.label, workspace: "main", task: "x" }, builder)).rejects.toThrow("NOT_ALLOWED");
+    expect(dev.creates).toHaveLength(0);
+  });
+
+  it("redacts recorded tasks and names the original chat when following up from elsewhere", async () => {
+    const { lead, services, dev, world } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    await tool("delegate_task").run({ project: "dev", task: "Bearer abcdefghijklmnopqrstuvwxyz0123" }, lead);
+    const [dispatch] = await services.dispatches.all();
+    expect(dispatch?.task).toContain("[redacted]");
+    expect(JSON.stringify([dispatch, await services.activity.forBot(LEAD.id)])).not.toContain("abcdefghijklmnopqrstuvwxyz");
+    dev.finish(dispatch!.agentId!, "idle", "first");
+    await until(() => world.self.sent.length === 1 && services.watcher.watching === 0);
+    const reply = await tool("message_agent").run({ agent: dispatch!.id, message: "continue" }, { ...lead, agentId: "chat-other" });
+    expect(reply).toContain(lead.agentId);
+    dev.finish(dispatch!.agentId!, "idle", "second");
+    await until(() => world.self.sent.length === 2 && services.watcher.watching === 0);
+    expect(world.self.sent.at(-1)?.agentId).toBe(lead.agentId);
+  });
+
+  it("keeps a confirmed create reconcilable if saving its remote id fails", async () => {
+    const { lead, services, dev } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    const patch = services.dispatches.patch.bind(services.dispatches);
+    services.dispatches.patch = async () => {
+      services.dispatches.patch = patch;
+      throw new Error("disk full");
+    };
+    const reply = await tool("delegate_task").run({ project: "dev", task: "first" }, lead);
+    expect(reply).toContain("Do not resend");
+    expect(dev.creates).toHaveLength(1);
+    expect((await services.dispatches.all())[0]?.state).toBe("pending");
+  });
+
+  it("lets admins create a workspace for another bot only with manage and records its full notes", async () => {
+    const { lead, builder, services, dev } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    const args = { bot: LEAD.name, project: "shop@dev", title: "docs", purpose: "x".repeat(1000) };
+    await expect(tool("create_workspace").run(args, { ...lead, bot: OPS })).rejects.toThrow("NOT_ALLOWED");
+    await tool("create_workspace").run(args, builder);
+    const link = resolveLink(await services.links.forBot(LEAD.id), "dev");
+    expect(link.workspaces.at(-1)?.notes).toBe(args.purpose);
+    expect((await services.activity.forBot(LEAD.id)).at(-1)?.summary).toHaveLength(800);
+    expect(await services.activity.forBot(BUILDER.id)).toHaveLength(0);
+    services.record = async () => { throw new Error("disk full"); };
+    expect(await tool("create_workspace").run({ ...args, title: "docs2" }, builder)).toContain("Created workspace");
+    await services.links.update(link.id, () => ({ allow: ["dispatch"] }));
+    await expect(tool("create_workspace").run(args, builder)).rejects.toThrow("NOT_ALLOWED");
+    expect(dev.workspaces).toHaveLength(4);
+  });
+
   it("keeps fleet tools to fleet admins and other bots' links to them", async () => {
     const { services, host } = setup();
     const withRemote = Object.assign(Object.create(null), host as object, { requireRemote: () => services }) as never;
@@ -523,9 +682,19 @@ describe("project tools", () => {
     await tool("create_project").run({ host: "prod-1", path: "/exists/ops", link_to: "Fleet Ops" }, caller);
     expect(prod.workspaces.length).toBe(workspacesBefore);
     await expect(tool("create_project").run({ host: "prod-1", path: "/nowhere/new" }, caller)).rejects.toThrow("NO_FOLDER");
+    await expect(tool("create_project").run({ host: "prod-1", path: "~/shop", bootstrap: true }, caller)).rejects.toThrow("INVALID");
     const bootstrap = await tool("create_project").run({ host: "prod-1", path: "/nowhere/new", bootstrap: true, clone_url: "https://example.com/r.git" }, caller);
     expect(bootstrap).toContain("setup agent");
     expect(prod.creates.at(-1)?.prompt).toContain("$ git clone 'https://example.com/r.git' '/nowhere/new'");
     expect(prod.creates.at(-1)?.labels?.["paseo-bots.purpose"]).toBe("bootstrap");
+    expect(prod.creates.at(-1)?.prompt).not.toContain("Work only in");
+    const dispatch = (await services.dispatches.all())[0]!;
+    prod.finish(dispatch.agentId!, "idle", "setup failed");
+    await until(async () => (await services.dispatches.get(dispatch.id))?.notices.some((notice) => notice.sent) === true);
+    expect(await services.activity.forBot(BUILDER.id)).toHaveLength(0);
+    const retry = await tool("create_project").run({ host: "prod-1", path: "/nowhere/new", bootstrap: true, clone_url: "https://example.com/r.git" }, caller);
+    expect(retry).toContain("done");
+    expect(retry).not.toContain("is creating");
+    expect(prod.creates).toHaveLength(1);
   });
 });

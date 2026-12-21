@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { redactSecrets } from "../shared/activity";
 import { lineDiff } from "../shared/diff";
 import { pluginDataPath } from "./bot-home";
-import { MAIN_MEMORY, MAX_MEMORY_FILE_BYTES, memoryFilePath, memoryFolder, memoryRevision } from "./memory";
+import { MAIN_MEMORY, MAX_MEMORY_FILE_BYTES, memoryFilePath, memoryFolder, memoryRevision, ownsProjectsTopic } from "./memory";
 import { atomicWrite, ensureRealDirectory, missingFile, readRegularText } from "./files";
 
 // OpenMausBot's memory journal: every change to a bot's MEMORY.md and topic
@@ -46,7 +46,7 @@ async function snapshot(botId: string): Promise<Snapshot> {
   const entries = await readdir(join(memoryFolder(botId), "memory"), { withFileTypes: true }).catch((error: unknown) => { if (missingFile(error)) return []; throw error; });
   for (const name of entries.filter((entry) => entry.isFile() && /^[A-Za-z0-9 ._-]+\.md$/.test(entry.name)).map((entry) => entry.name).sort()) {
     const text = await readRegularText(memoryFilePath(botId, name), MAX_MEMORY_FILE_BYTES);
-    if (text !== null) files.set(name, text);
+    if (text !== null && !ownsProjectsTopic(name, text)) files.set(name, text);
   }
   return files;
 }
@@ -94,6 +94,7 @@ export class MemoryJournal {
     const path = memoryFilePath(botId, file);
     await ensureRealDirectory(memoryFolder(botId), dirname(path));
     const before = await readRegularText(path, MAX_MEMORY_FILE_BYTES);
+    if (ownsProjectsTopic(file, before)) throw new Error("This file is generated from project links. Edit the notes in Projects instead.");
     if (expectedRevision !== undefined && memoryRevision(before) !== expectedRevision) throw new Error(expectedRevision === null ? "This memory file already exists. Choose another name or edit the existing file." : "This memory file changed since you opened it. Reopen it to review the latest version before saving.");
     if (text === null) await rm(path, { force: true });
     else {

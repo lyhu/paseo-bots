@@ -6,6 +6,7 @@ import { sanitizeSkillName } from "../shared/skills";
 import { botDataPath } from "./bot-home";
 import { librarySkillPath, type ImportedSkill } from "./library";
 import { atomicWrite, ensureRealDirectory, missingFile, readRegularText, safeFileParts } from "./files";
+import { containsProjectMemory, MAX_MEMORY_FILE_BYTES } from "./memory";
 
 const FORMAT = "paseo-bots";
 /** Files exported before the plugin was renamed. */
@@ -83,10 +84,17 @@ async function collect(root: string, budget: ExportBudget, memoryOnly = false): 
       if (info.isDirectory()) await walk(path, depth + 1);
       else if (info.isFile()) {
         const key = relative(root, path).split(sep).join("/");
-        if (budget.files >= MAX_FILES) throw new Error(`The export has more than ${MAX_FILES} files. Remove unneeded files and try again.`);
-        const text = await readRegularText(path, MAX_FILE_BYTES);
+        let text = await readRegularText(path, memoryOnly ? MAX_MEMORY_FILE_BYTES : MAX_FILE_BYTES);
         if (text === null) throw new Error(`A file disappeared during export: ${key}`);
-        budget.bytes += Buffer.byteLength(text, "utf8");
+        if (memoryOnly && /^memory\/log\/\d{4}-\d{2}-\d{2}\.md$/.test(key)) {
+          // Older project names could span lines. Stop before the next log entry.
+          text = text.replace(/^- \d{2}:\d{2} · project "[^\n]*(?:\n(?!- \d{2}:\d{2} · )[^\n]*)*?" · (?:your agent|direct) · [^\n]*\n?/gm, "");
+          if (!text) continue;
+        } else if (memoryOnly && containsProjectMemory(text)) continue;
+        if (budget.files >= MAX_FILES) throw new Error(`The export has more than ${MAX_FILES} files. Remove unneeded files and try again.`);
+        const bytes = Buffer.byteLength(text, "utf8");
+        if (bytes > MAX_FILE_BYTES) throw new Error(`File exceeds the ${MAX_FILE_BYTES / 1024} KB limit: ${path}`);
+        budget.bytes += bytes;
         if (budget.bytes > MAX_EXPORT_BYTES) throw new Error("The bot export exceeds 5 MB. Export without memory or remove large skill files.");
         budget.files++;
         files[key] = text;

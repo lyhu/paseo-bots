@@ -2,7 +2,7 @@ import { foldText } from "../../shared/activity";
 import { BOT_LABEL } from "../../shared/bot";
 import { DISPATCHED_BY_LABEL, PURPOSE_LABEL, type Activity, type LinkWorkspace, type ProjectLink } from "../../shared/projects";
 import type { BotsHost } from "../host";
-import { readHostProjects, workspaceName } from "./discovery";
+import { allEntries, readHostProjects, workspaceName } from "./discovery";
 import { classifyRemoteError, type RemoteHosts } from "./hosts";
 import type { ActivityStore, LinkStore } from "./stores";
 import { lastReply } from "./watcher";
@@ -15,7 +15,7 @@ import { lastReply } from "./watcher";
 // baseline, so linking an old project doesn't flood the log.
 
 export interface ObserverDeps {
-  host: Pick<BotsHost, "paseo" | "bots">;
+  host: Pick<BotsHost, "paseo">;
   hosts: RemoteHosts;
   links: LinkStore;
   activity: ActivityStore;
@@ -57,7 +57,6 @@ export class ActivityObserver {
     if (!this.deps.host.paseo) return;
     const links = await this.deps.links.all();
     if (links.length === 0) return;
-    const botNames = new Map((await this.deps.host.bots()).map((bot) => [bot.id, bot.name]));
     const entries = await this.deps.hosts.list();
     const servers = new Map<string, ProjectLink[]>();
     for (const link of links) servers.set(link.serverId, [...(servers.get(link.serverId) ?? []), link]);
@@ -79,7 +78,7 @@ export class ActivityObserver {
         continue;
       }
       for (const link of group) {
-        const changed = await this.scanLink(link, entry.label, data, agents, botNames, serverId);
+        const changed = await this.scanLink(link, entry.label, data, agents, serverId);
         if (changed) touched.add(link.botId);
       }
     }
@@ -95,15 +94,22 @@ export class ActivityObserver {
     const { ids, mine } = linkView(link, data, agents);
     await this.deps.activity.change((state) => {
       if (state.seen[link.id]) return;
-      state.seen[link.id] = { workspaces: [...ids], agents: Object.fromEntries(mine.map((agent) => [agent.id, agent.status ?? "idle"])) };
+      state.seen[link.id] = {
+        workspaces: [...ids],
+        agents: Object.fromEntries(mine.map((agent) => [agent.id, agent.status ?? "idle"])),
+        messages: Object.fromEntries(mine.map((agent) => [agent.id, agent.lastUserMessageAt ?? ""])),
+      };
     });
   }
 
   private readHost(serverId: string, self: boolean): Promise<readonly [HostData, RawAgent[]]> {
     return this.deps.hosts.use(serverId, async (api) => {
       const projects = await readHostProjects(api, self);
-      const page = await api.agents.list({ filter: { includeArchived: false, includeBackground: false }, sort: [{ key: "updated_at", direction: "desc" }], page: { limit: 200 } });
-      return [projects, page.entries.map(({ agent }) => agent as unknown as RawAgent)] as const;
+      const entries = await allEntries((page) => api.agents.list({
+        filter: { includeArchived: false, includeBackground: false },
+        sort: [{ key: "updated_at", direction: "desc" }], page,
+      }));
+      return [projects, entries.map(({ agent }) => agent as RawAgent)] as const;
     }, { checkOnline: false });
   }
 
@@ -116,7 +122,7 @@ export class ActivityObserver {
   }
 
   /** Returns whether the bot's memory file should be rebuilt. */
-  private async scanLink(link: ProjectLink, hostLabel: string, data: HostData, agents: RawAgent[], botNames: ReadonlyMap<string, string>, serverId: string): Promise<boolean> {
+  private async scanLink(link: ProjectLink, hostLabel: string, data: HostData, agents: RawAgent[], serverId: string): Promise<boolean> {
     const project = data.projects.find((candidate) => candidate.projectId === link.projectId);
     if (!project) return this.setStatus(link, "missing", "The project is no longer on this host.");
     let changed = await this.setStatus(link, "ok", null);
@@ -127,11 +133,16 @@ export class ActivityObserver {
     const replies: { index: number; agentId: string }[] = [];
 
     await this.deps.activity.change((state) => {
-      const seen = state.seen[link.id];
-      if (!seen) {
-        state.seen[link.id] = { workspaces: [...ids], agents: Object.fromEntries(mine.map((agent) => [agent.id, agent.status ?? "idle"])) };
-        return;
-      }
+      // If the initial host read failed, recover from the link snapshot and
+      // creation time instead of swallowing all work since linking.
+      const recovering = !state.seen[link.id];
+      const seen = state.seen[link.id] ??= { workspaces: link.workspaces.filter((w) => !w.archived).map((w) => w.id), agents: {} };
+      // Replace the snapshot after each complete scan. Truncating it by count
+      // made agents on later pages look newly created on every poll.
+      const prior = seen.agents;
+      const priorMessages = seen.messages ?? {};
+      seen.agents = {};
+      seen.messages = {};
       for (const workspace of workspaces) {
         if (seen.workspaces.includes(workspace.id)) continue;
         seen.workspaces.push(workspace.id);
@@ -144,12 +155,15 @@ export class ActivityObserver {
       seen.workspaces = seen.workspaces.filter((id) => ids.has(id));
       for (const agent of mine) {
         const status = agent.status ?? "idle";
-        const previous = seen.agents[agent.id];
+        const previous = prior[agent.id];
+        const lastMessage = agent.lastUserMessageAt ?? "";
+        const newTurn = !!lastMessage && priorMessages[agent.id] !== undefined && priorMessages[agent.id] !== lastMessage;
         seen.agents[agent.id] = status;
-        const by = agent.labels?.[DISPATCHED_BY_LABEL] ? ` (started by bot ${botNames.get(agent.labels[DISPATCHED_BY_LABEL]!) ?? agent.labels[DISPATCHED_BY_LABEL]})` : "";
-        const title = `agent "${foldText(agent.title || "untitled", 80)}"${by}`;
+        seen.messages[agent.id] = lastMessage;
+        if (recovering && !(Date.parse(lastMessage) >= Date.parse(link.createdAt))) continue;
+        const title = `agent "${foldText(agent.title || "untitled", 80)}"`;
         const ws = { workspaceId: agent.workspaceId ?? null, workspaceName: names.get(agent.workspaceId ?? "") ?? null, agentId: agent.id };
-        if (previous === undefined) {
+        if (previous === undefined || (newTurn && !BUSY.has(previous))) {
           if (BUSY.has(status)) found.push({ ...base, ...ws, kind: "agent_started", title: `${title} started`, summary: "" });
           else if (agent.lastUserMessageAt) {
             replies.push({ index: found.length, agentId: agent.id });
@@ -175,9 +189,12 @@ export class ActivityObserver {
     }
 
     // Keep the link's workspace list (with notes) in step with the host.
-    const merged = mergeWorkspaces(link.workspaces, workspaces.map((workspace) => ({ id: workspace.id, name: names.get(workspace.id) ?? workspace.id, directory: workspace.workspaceDirectory ?? null, branch: workspace.branch ?? null })), now);
+    const latest = workspaces.map((workspace) => ({ id: workspace.id, name: names.get(workspace.id) ?? workspace.id, directory: workspace.workspaceDirectory ?? null, branch: workspace.branch ?? null }));
+    const merged = mergeWorkspaces(link.workspaces, latest, now);
     if (JSON.stringify(stripSeen(merged)) !== JSON.stringify(stripSeen(link.workspaces))) {
-      await this.deps.links.update(link.id, () => ({ workspaces: merged }));
+      await this.deps.links.update(link.id, (current) => ({
+        workspaces: mergeWorkspaces(current.workspaces, latest, now),
+      }));
       changed = true;
     }
     if (found.length) {
@@ -190,12 +207,12 @@ export class ActivityObserver {
 
 type HostData = Awaited<ReturnType<typeof readHostProjects>>;
 
-/** A link's workspaces on its host and the agents in them that the bot didn't start itself. */
+/** Direct work excludes agents dispatched by any bot. */
 function linkView(link: ProjectLink, data: HostData, agents: readonly RawAgent[]) {
   const workspaces = data.workspaces.filter((workspace) => workspace.projectId === link.projectId);
   const ids = new Set(workspaces.map((workspace) => workspace.id));
   const names = new Map(workspaces.map((workspace) => [workspace.id, workspaceName(workspace)]));
-  const mine = agents.filter((agent) => agent.workspaceId && ids.has(agent.workspaceId) && !agent.labels?.[BOT_LABEL] && agent.labels?.[DISPATCHED_BY_LABEL] !== link.botId && agent.labels?.[PURPOSE_LABEL] !== "bootstrap");
+  const mine = agents.filter((agent) => agent.workspaceId && ids.has(agent.workspaceId) && !agent.labels?.[BOT_LABEL] && !agent.labels?.[DISPATCHED_BY_LABEL] && agent.labels?.[PURPOSE_LABEL] !== "bootstrap");
   return { workspaces, ids, names, mine };
 }
 
@@ -213,6 +230,6 @@ export function mergeWorkspaces(known: readonly LinkWorkspace[], current: readon
     else out.push({ ...workspace, notes: "", firstSeenAt: now, lastSeenAt: now, archived: false });
   }
   // Archived ones without notes are forgotten first when the list is full.
-  const keep = out.filter((workspace) => !workspace.archived || workspace.notes);
-  return (keep.length <= 100 ? [...keep, ...out.filter((workspace) => workspace.archived && !workspace.notes)] : keep).slice(-100);
+  const priority = (workspace: LinkWorkspace) => !workspace.archived ? 0 : workspace.notes ? 1 : 2;
+  return out.sort((a, b) => priority(a) - priority(b)).slice(0, 100);
 }

@@ -1,7 +1,7 @@
 import { groupName, guessEnv, matchScore, projectGroup, type HostScan, type ProjectCandidate, type ProjectLink } from "../../shared/projects";
 import { botsHomePath } from "../bot-home";
 import type { PaseoApi } from "../paseo";
-import type { HostEntry, RemoteHosts } from "./hosts";
+import { RemoteError, type HostEntry, type RemoteHosts } from "./hosts";
 
 // Finds Paseo projects on this host and every online registered host, scores
 // them against what the user asked for, and groups copies of the same project
@@ -23,15 +23,38 @@ function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> 
 }
 
 interface RawProject { projectId: string | null; projectKey?: string | null; projectDisplayName?: string | null; projectRootPath?: string | null }
-interface RawWorkspace { id: string; projectId: string | null; name?: string | null; title?: string | null; workspaceDirectory?: string | null; branch?: string | null; background?: boolean; archivedAt?: string | null }
+interface RawWorkspace { id: string; projectDisplayName?: string | null; projectId: string | null; name?: string | null; title?: string | null; workspaceDirectory?: string | null; branch?: string | null; background?: boolean; archivedAt?: string | null }
+
+/** Read every page before deciding a name is unique or a workspace has disappeared. */
+export async function allEntries<T>(read: (page: { limit: number; cursor?: string }) => Promise<{
+  entries: readonly T[];
+  pageInfo?: { hasMore: boolean; nextCursor?: string | null };
+}>): Promise<T[]> {
+  const entries: T[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await read({ limit: 200, ...(cursor ? { cursor } : {}) });
+    entries.push(...page.entries);
+    if (!page.pageInfo?.hasMore) return entries;
+    cursor = page.pageInfo.nextCursor ?? undefined;
+    if (!cursor || cursors.has(cursor)) throw new Error("Paseo didn't advance the list cursor.");
+    cursors.add(cursor);
+  }
+}
+
+export async function visibleWorkspaces(api: PaseoApi, projectId?: string): Promise<RawWorkspace[]> {
+  const entries = await allEntries((page) => api.workspaces.list({ filter: { includeBackground: false, ...(projectId ? { projectId } : {}) }, page }));
+  return (entries as RawWorkspace[]).filter((workspace) => !workspace.background && !workspace.archivedAt && (!projectId || workspace.projectId === projectId));
+}
 
 /** The projects and workspaces of one host, leaving out the Bots project and background workspaces. */
 export async function readHostProjects(api: PaseoApi, self: boolean): Promise<{ projects: RawProject[]; workspaces: RawWorkspace[] }> {
-  const [{ projects }, { entries }] = await Promise.all([api.projects.list(), api.workspaces.list({ filter: { includeBackground: false } })]);
+  const [{ projects }, workspaces] = await Promise.all([api.projects.list(), visibleWorkspaces(api)]);
   const botsRoot = self ? normalize(botsHomePath()) : null;
   return {
     projects: (projects as RawProject[]).filter((project) => project.projectId && (!botsRoot || normalize(project.projectRootPath) !== botsRoot)),
-    workspaces: (entries as unknown as RawWorkspace[]).filter((workspace) => !workspace.background && !workspace.archivedAt),
+    workspaces,
   };
 }
 
@@ -63,6 +86,22 @@ export function candidatesOf(host: Pick<HostEntry, "serverId" | "label" | "self"
   });
 }
 
+/** Prefer an exact id. Repeated display names always require an id. */
+export function byIdOrName<T extends { id: string }>(items: readonly T[], ref: string, names: (item: T) => (string | null | undefined)[]): T | undefined {
+  const exact = items.find((item) => item.id === ref.trim());
+  if (exact) return exact;
+  const key = ref.trim().toLowerCase();
+  const matches = items.filter((item) => names(item).some((name) => name && name.trim().toLowerCase() === key));
+  if (matches.length > 1) throw new RemoteError("AMBIGUOUS", `"${ref}" matches multiple entries. Use an id: ${matches.map((item) => item.id).join(", ")}.`);
+  return matches[0];
+}
+
+export function resolveHost(entries: readonly HostEntry[], ref: string): HostEntry {
+  const host = byIdOrName(entries.map((entry) => ({ ...entry, id: entry.serverId })), ref, (entry) => [entry.label]);
+  if (!host) throw new RemoteError("HOST_OFFLINE", `No host "${ref}". Hosts: ${entries.map((entry) => entry.label).join(", ")}.`);
+  return host;
+}
+
 export interface DiscoveryResult {
   hosts: HostScan[];
   candidates: ProjectCandidate[];
@@ -71,7 +110,8 @@ export interface DiscoveryResult {
 /** Scans every online host (or the given ones) in parallel; a host that fails is reported, not fatal. */
 export async function discoverProjects(remote: RemoteHosts, input: { query?: string; hosts?: string[]; links: readonly ProjectLink[]; botNames: ReadonlyMap<string, string> }): Promise<DiscoveryResult> {
   const entries = await remote.list();
-  const wanted = input.hosts?.length ? entries.filter((entry) => input.hosts!.some((ref) => ref === entry.serverId || ref.toLowerCase() === entry.label.toLowerCase())) : entries;
+  const hostIds = new Set(input.hosts?.map((ref) => resolveHost(entries, ref).serverId));
+  const wanted = entries.filter((entry) => !hostIds.size || hostIds.has(entry.serverId));
   const hosts: HostScan[] = [];
   const candidates: ProjectCandidate[] = [];
   await Promise.all(
