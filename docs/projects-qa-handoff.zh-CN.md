@@ -1,0 +1,105 @@
+# 跨机项目负责人 Bot · 合并与独立验收交接
+
+2026-12-21，仓库 `/Users/lyhu/project/paseo-bots`，本地分支 `main`。
+
+**本次交付已合入本地 main，自动化回归通过，真实环境验收仍待完成。** 本文是实施方记录。评审者请自行核实需求、代码、测试和原始日志，并报告反例。
+
+## 1. 先固定审查范围
+
+| 锚点 | 含义 |
+| --- | --- |
+| `9bdb9a8` | 合并前本地 main，已含面板调宽功能 |
+| `f76a5f7` | Paseo SDK 升级到 0.22.1，适配可空 project 等接口 |
+| `3da5330` | 跨机项目关联、派发、活动记忆和角色模板 |
+| `2d6d9a6` | 第一版 E2E 后的修订、指南和 ADR |
+| `18d623c` | 早期交接的交付版本，含原始需求 |
+| `70f4ec91c4f3eadea947e79c0a7beb4246707a8f` | 本轮 QA 修订与测试提交，合并后测试所用的代码版本 |
+
+本地只有 `main` 和 `feat/projects-fleet` 两个分支。合并前 `main...feat/projects-fleet` 左右独有提交数为 0 和 4。将上一轮的 33 个文件提交为 `70f4ec9` 后，切换 main，执行 `git merge --ff-only feat/projects-fleet`，无冲突，保留功能分支。交接文档随后单独提交。未合入上游远端分支或工具快照，未推送、发布或部署。请从本机工作区评审。
+
+| 应查范围 | 预期差异 |
+| --- | --- |
+| `9bdb9a8..18d623c` | 旧交付，4 个提交，41 个文件 |
+| `18d623c..70f4ec9` | 本轮修订，33 个文件，新增 1,344 行、删除 537 行 |
+| `9bdb9a8..70f4ec9` | 完整功能，5 个提交，53 个文件，新增 4,818 行、删除 102 行 |
+| `70f4ec9..main` | 本次交接时只有本文。若之后有其他差异，请独立列出 |
+
+**操作边界**　只读质检。不要接触、探测、重启或重载 6767 的正式 daemon，不改 `~/.paseo/config.json`、Paseo 源码或全局 Git 配置，不推送，不修代码。下方测试不需要启动 daemon。确需启动测试实例时只能用 `/Users/lyhu/project/paseo-space/bots-v1/spike/bin/px`，先确认独立测试地址及数据目录。该包装器会移除 `PASEO_HOME`，不能仅靠此环境变量隔离实例。隔离条件不满足时跳过实机测试并注明原因。
+
+## 2. 需求、修订及复查入口
+
+先读 [ADR 原始需求附录](adr/0001-project-links-and-remote-dispatch.md#appendix-original-requirements-verbatim-chinese) 第 42 行起、[新用户指南](projects-guide.zh-CN.md)，再读本机旧交接 `/Users/lyhu/project/paseo-space/bots-v1/交接文档-质检用.md` 的 第 1.2、8 和 9 节。旧交接中的代码统计和测试结果仅适用于 `18d623c`。下表行号以 `70f4ec9` 为准，文件路径相对仓库根目录。
+
+| 原始需求 | 曾发现的问题和本次做法 | 代码与验证入口 |
+| --- | --- | --- |
+| 1. 同时支持多种负责人 | 提案附加指令会覆盖角色规则。四种项目模板新建时保留常驻规则，明确显示隐含授权。已有 Bot 不自动迁移 | `shared/templates.ts`、`shared/changes.ts:464,771`、`tests/projects-panel.test.ts:10–29` |
+| 2. 一个项目分布多节点 | `pre-prod` 可能误判为生产，重名可派错主机或工作区。修正环境识别，完整分页后按 ID 消歧，重复名称拒绝选择 | `shared/projects.ts:207`、`server/remote/discovery.ts:29`、`server/remote/dispatch.ts:42`、`tests/projects-sync.test.ts:161` |
+| 3. 自动发现并关联 | 同名目录可能批量误绑，普通 Bot 可重新授予权限。弱匹配要求明确 refs，存储层检查增权，普通 Bot 不能解除受限关联。创建提案仍需用户保存 | `server/tools/projects.ts:119`、`server/remote/stores.ts:69`、`tests/projects.test.ts:524–567`、`tests/projects-sync.test.ts:75` |
+| 4. 远程执行和进度 | 未知 ID 时曾假报停止，其他对话查询可能吞掉原报告。现在拒绝未确认的停止，按派发标签恢复 ID，报告回原对话，显式 provider 不可用时失败 | `server/remote/dispatch.ts:130,250,280`、`server/remote/watcher.ts:153,221`、`tests/projects.test.ts:379–459,568–636` |
+| 5. 跨对话记忆 | 同名文件可能被覆盖，生成内容随导出外泄。校验生成文件内容，保护用户文件，过滤生成记忆和项目日志。提示词区分指令与引用数据 | `server/memory.ts:92`、`server/remote/memory.ts:58,138,147`、`server/share.ts:68`、`tests/projects-memory.test.ts:37–127` |
+| 6. 人工操作入记忆 | 快速完成的旧对话或第二页 Agent 可能漏记，其他 Bot 的派发可能被当成人工操作。比较最后用户消息时间，完整扫描，排除 Bot 和初始化 Agent | `server/remote/observer.ts:32`、`tests/projects-sync.test.ts:53,64,128,161` |
+| 7. 构建器建项目、工作区和 Agent | 无法为其他 Bot 创建工作区，安装目录指令不明确。支持指定 Bot 并检查 manage，初始化使用绝对路径，成功后再次打开并关联 | `server/tools/projects.ts:343,411`、`tests/projects.test.ts:637–673` |
+| 8. Bot 间问询及运维采集 | 沿用 ask_bot 和 Completion update。模板要求先看记忆，信息不足再采集。已补齐机群和集群运维操作说明，两条路径仍需真实模型验证 | `server/tools/bots.ts:122`、`server/handoff-notifications.ts:101`、`shared/templates.ts`、指南第 90 行起 |
+
+### 还需审查的跨模块行为
+
+- **面板和权限。** `client/panel/ProjectsSection.tsx`、`server/registration/projects.ts`、`shared/rpc/projects.ts`。编辑只提交发生变化的字段及其原值，服务端拒绝冲突。面板不再强制解绑，保留活跃任务和投递失败详情，查询失败可重试。新 RPC 需要匹配版本的客户端和服务端。复核工具入口与面板入口的权限区别。
+- **容量和投递。** `server/remote/stores.ts:161`、`server/remote/states.ts:143`、`server/document-store.ts`。旧账本超过 8 MiB 会无法读取。现在以 8 MiB、2,000 条、30 天为历史清理目标，保留活跃任务和未投递记录，账本读写硬上限 64 MiB。活动和关联文件超限时保留原件。复核达到硬上限、磁盘写失败、重启重放、并发重试时的状态与副作用。第 31 条报告和第 41 条任务的回归见 `tests/projects.test.ts:276,514`。
+- **生命周期。** `server/remote/index.ts:128,143,200`。有效配置删除最后一个 Bot 时清理关联和巡检状态，无法读取配置时不清理。关联成功但写活动日志失败会提示部分成功。解绑最后一项后移除校验通过的生成文件。复核巡检与解绑并发、失联和配置切换。
+- **隐私。** 默认生成 `memory/projects.md`，被占用时改用 `memory/projects.generated.md`，都被占用则跳过。旧文件和手改文件保留。常见凭据脱敏和提示词区隔不能保证识别所有敏感信息或阻断所有提示注入。远端执行仍收到原始任务，普通记忆和对话摘要可能携带项目内容。节点实际权限由 Paseo 和系统账号控制。
+
+## 3. 合并后实测与复现
+
+本机 Node v24.22.1，npm 11.19.1，Vitest 4.1.12。`package.json` 提供 `npm run typecheck` 和 `npm test`。现有 node_modules 带 Linux 原生绑定，本机测试进程临时引用已有的同版本 Darwin ARM64 绑定，没有更改依赖或全局配置。其他环境若依赖匹配，跳过 export 一行。
+
+```bash
+cd /Users/lyhu/project/paseo-bots
+git status --short --branch
+git log --oneline --reverse 9bdb9a8..main
+git merge-base --is-ancestor feat/projects-fleet main
+git diff --stat 9bdb9a8..70f4ec9
+git diff --check 9bdb9a8..main
+git diff 9bdb9a8..70f4ec9
+git diff 18d623c..70f4ec9
+export NAPI_RS_NATIVE_LIBRARY_PATH="$PWD/../tom-product/web/node_modules/.pnpm/@rolldown+binding-darwin-arm64@1.2.19/node_modules/@rolldown/binding-darwin-arm64"
+npm run typecheck
+npm test
+npx vitest run tests/projects* tests/chat-placement.test.ts --reporter=verbose
+```
+
+| 本轮实际执行 | 合并后结果 |
+| --- | --- |
+| `git diff --check 9bdb9a8..70f4ec9` | 无输出，退出码 0 |
+| `npm run typecheck` | `tsc --noEmit` 无诊断 |
+| `npm test` | 95 个文件，995 项全部通过，耗时 2.74 秒。旧交接为 91 个文件、949 项 |
+| 专项复跑 | 6 个文件，66 项全部通过。该批用例已含在全量结果内 |
+
+专项组成如下，均位于 `tests/`。
+
+| 文件 | 通过数 | 验证方式 |
+| --- | ---: | --- |
+| `projects.test.ts` | 30 | 状态规则、模拟多主机、工具调用与报告 |
+| `projects-memory.test.ts` | 9 | 临时目录真实文件读写、导出、日志及提示词 |
+| `projects-panel.test.ts` | 9 | 提案和 RPC 处理函数 |
+| `projects-panel-ui.test.tsx` | 4 | React 测试渲染器，模拟原生控件和服务，出现 react-test-renderer 弃用警告 |
+| `projects-sync.test.ts` | 11 | 分页、巡检、配置变更、旧记录、超限和部分成功 |
+| `chat-placement.test.ts` | 3 | 背景工作区和 projectId 为空时的处理 |
+
+修订阶段先复现再修复的例子包括未知派发误报停止、旧对话快速结束漏记、跨页重名、超限账本、待发报告被淘汰及活跃任务从列表消失。本表为本次终端输出摘要。完整旧 E2E 日志位于下一节，未在本次合并后重跑。
+
+## 4. 历史 E2E 证据的适用范围
+
+本机目录 `/Users/lyhu/project/paseo-space/bots-v1/e2e-v1/` 下的证据早于本轮修订，不可作为合并版本的实机结果。
+
+- `E2E-结果.md` 与 `logs/vitest-final.log` 记录一个驱动用例执行通过。对照 `driver.test.ts:211–215` 和 `logs/driver-transcript.md:122,157–158`，其中 “12 passed” 由 echo 打印，只能证明这段文本得到回传。
+- `logs/driver-transcript.md:300–345,436–449,493–495` 可核对脚本化的 ask_bot、Completion update 和采集输出。多节点返回相同的 agy-docker 主机名。不能据此证明独立物理机网络、模型自主选择工具或“已知时不派发”。
+- `logs/mock-a.ndjson`、`mock-b.ndjson`、`mock-c.ndjson` 为累积日志，请按时间、派发 ID 和 Agent ID 交叉核对。驱动第 49、64、283–284 行会写日志和 Bot 配置。不要在只读审查中直接运行原驱动或覆盖历史证据。
+
+## 5. 建议独立验收的重点
+
+1. **路由与副作用。** 在隔离测试中让两个节点、两个工作区同名，分别包含 dev、pre-prod 和 prod。模糊请求应失败且远端创建次数为 0。再用精确 ID 派发，核对唯一目标、实际目录和真实命令退出码。
+2. **生命周期与投递。** 覆盖创建已成功但本地落盘失败、未知结果下停止、断线恢复、重启、重复请求、审批与拒绝、跨对话查询。核对派发 ID、远端 Agent 数、原对话报告数以及归档后的可见性。
+3. **记忆和并发。** 用普通同名文件、旧生成文件、手改副本各试一次。跨对话读取项目及工作区用途，模拟面板和 Bot 同时修改，最后解绑并导出。对比文件内容及包内数据。轮询约 60 秒，短时间内多轮可能合并，巡检前已归档的 Agent 可能漏记。
+4. **真实模型及 UI。** 如果另获实机测试授权，按指南用纯自然语言创建负责人，不注入 CALL 或预设结果。分别验证项目负责人、机群运维、集群运维，检查已有答案时没有新派发，缺信息时在正确节点现场采集。另查实际 UI 长文本、错误、权限卡片和远程审批。没有运行的场景一律注明未验证。
+
+请按 8 条需求分别报告实现、实测证据与缺口。问题按阻断、重要、一般、建议分级，写清文件行号、可复现步骤、预期与实际、影响及修复建议。最后给出通过、有条件通过或不通过的独立结论。
