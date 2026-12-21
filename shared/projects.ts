@@ -10,6 +10,8 @@ export const DISPATCH_LABEL = "paseo-bots.dispatch";
 export const DISPATCHED_BY_LABEL = "paseo-bots.dispatched-by";
 export const ORIGIN_LABEL = "paseo-bots.origin";
 export const LINK_LABEL = "paseo-bots.link";
+/** Set to "bootstrap" on setup agents (folder creation for create_project); they aren't project work. */
+export const PURPOSE_LABEL = "paseo-bots.purpose";
 /** Metadata key on dispatched agents. */
 export const DISPATCH_METADATA = "paseo-bots";
 
@@ -182,6 +184,13 @@ export interface HostScan {
   error: string | null;
 }
 
+/** "main, master ×3": repeated entries (several workspaces on one folder) folded with a count; `separator` joins them. */
+export function countedNames(names: readonly string[], separator = ", "): string {
+  const counts = new Map<string, number>();
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return [...counts].map(([name, count]) => (count > 1 ? `${name} ×${count}` : name)).join(separator);
+}
+
 /** Display name of a link: "name@env" or "name@host". */
 export function linkLabel(link: Pick<ProjectLink, "projectName" | "env" | "hostLabel">): string {
   return `${link.projectName || "project"}@${link.env || link.hostLabel || "host"}`;
@@ -220,6 +229,13 @@ export function matchScore(query: string, candidate: Pick<ProjectCandidate, "pro
     else if (haystack.includes(token)) score += 0.6;
   }
   return Math.min(1, score / wanted.length);
+}
+
+/** The name copies of one project share across hosts: the repository name for a git remote, else the folder name. */
+export function groupName(candidate: Pick<ProjectCandidate, "projectKey" | "rootPath" | "projectName">): string {
+  const key = projectGroup(candidate);
+  const name = key.startsWith("remote:") ? key.replace(/\.git$/i, "").replace(/\/+$/, "").split(/[/:]/).pop() : key.slice("name:".length);
+  return name || candidate.projectName;
 }
 
 /** Candidates of the same project on different hosts share a group: the project key, else the folder name. */

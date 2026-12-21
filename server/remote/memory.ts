@@ -1,5 +1,5 @@
 import { foldText, localTime, redactSecrets } from "../../shared/activity";
-import { isActiveDispatch, linkLabel, type Activity, type Dispatch, type ProjectLink } from "../../shared/projects";
+import { countedNames, isActiveDispatch, linkLabel, type Activity, type Dispatch, type ProjectLink } from "../../shared/projects";
 import { botDataPath } from "../bot-home";
 import { atomicWrite, ensureRealDirectory, readRegularText } from "../files";
 import { appendDailyLog, memoryFilePath } from "../memory";
@@ -64,7 +64,7 @@ export function projectsPrompt(input: { links: readonly ProjectLink[]; dispatche
         const allow = ["read", ...link.allow].join("+");
         lines.push(`- ${linkLabel(link)} [link ${link.id}] host ${link.hostLabel || link.serverId} (${statusText(link, now)}), ${link.rootPath ?? "no folder"}, allows ${allow}.${link.purpose ? ` Purpose: ${foldText(link.purpose, 200)}` : ""}${link.notes ? ` Notes: ${foldText(link.notes, NOTES_IN_PROMPT)}` : ""}`);
         const workspaces = link.workspaces.filter((workspace) => !workspace.archived).slice(0, 8);
-        if (workspaces.length) lines.push(`  workspaces: ${workspaces.map((workspace) => `${workspace.name}${workspace.branch ? ` (${workspace.branch})` : ""}${workspace.notes ? ` — ${foldText(workspace.notes, 120)}` : ""}`).join("; ")}`);
+        if (workspaces.length) lines.push(`  workspaces: ${countedNames(workspaces.map((workspace) => `${workspace.name}${workspace.branch ? ` (${workspace.branch})` : ""}${workspace.notes ? ` — ${foldText(workspace.notes, 120)}` : ""}`), "; ")}`);
       }
     }
   }

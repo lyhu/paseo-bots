@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { foldText } from "../../shared/activity";
 import { isBotActive, isBotLocal, type Bot } from "../../shared/bot";
-import { LINK_ACTIONS, isActiveDispatch, linkLabel, type Dispatch, type ProjectLink } from "../../shared/projects";
-import { bestGroup, candidateRef, groupCandidates } from "../remote/discovery";
+import { LINK_ACTIONS, countedNames, isActiveDispatch, linkLabel, type Dispatch, type ProjectLink } from "../../shared/projects";
+import { bestGroup, candidateRef, groupCandidates, readHostProjects, workspaceName } from "../remote/discovery";
 import { checkDispatch, describeDispatch, messageDispatch, resolveLink, startDispatch, stopDispatch, type DispatchTarget } from "../remote/dispatch";
 import { RemoteError } from "../remote/hosts";
 import type { RemoteServices } from "../remote/index";
@@ -91,7 +91,7 @@ export const discoverProjects = defineTool({
     for (const group of groups.slice(0, 15)) {
       lines.push(`\n${group.name}${query ? ` (match ${Math.round(group.score * 100)}%)` : ""} — ${group.copies.length} cop${group.copies.length === 1 ? "y" : "ies"}${group.key.startsWith("remote:") ? ` · ${group.key}` : ""}`);
       for (const copy of group.copies) {
-        lines.push(`- ref ${candidateRef(copy)} · host ${copy.hostLabel}${copy.self ? " (this host)" : ""} · ${copy.rootPath ?? "?"}${copy.envGuess ? ` · looks like ${copy.envGuess}` : ""} · workspaces: ${copy.workspaces.map((workspace) => workspace.name).join(", ") || "none"}${copy.linkedBy.length ? ` · linked to ${copy.linkedBy.join(", ")}` : ""}`);
+        lines.push(`- ref ${candidateRef(copy)} · host ${copy.hostLabel}${copy.self ? " (this host)" : ""} · ${copy.rootPath ?? "?"}${copy.envGuess ? ` · looks like ${copy.envGuess}` : ""} · workspaces: ${countedNames(copy.workspaces.map((workspace) => workspace.name)) || "none"}${copy.linkedBy.length ? ` · linked to ${copy.linkedBy.join(", ")}` : ""}`);
       }
     }
     lines.push("\nLink the copies you own with link_projects (refs plus env such as dev/test/prod, and a short purpose).");
@@ -123,6 +123,7 @@ export const linkProjects = defineTool({
   input: z.object({
     projects: z.array(z.object({
       ref: z.string().min(3).max(300).describe("The ref from discover_projects (serverId:projectId)."),
+      name: z.string().max(100).optional().describe("Name shared by all copies (shop for shop@dev and shop@prod). Defaults to the repository or folder name."),
       env: z.string().max(24).optional().describe("Role of this copy: dev, test, staging, prod..."),
       purpose: z.string().max(1000).optional().describe("What this copy is for."),
       allow: z.array(z.enum(LINK_ACTIONS)).optional().describe("dispatch: start agents; manage: create workspaces. Default both."),
@@ -136,7 +137,7 @@ export const linkProjects = defineTool({
   async run({ projects, query, bot: ref }, caller) {
     const target = await subject(caller, ref);
     const remote = services(caller);
-    let requests = (projects ?? []).map((project) => ({ ref: project.ref, ...(project.env ? { env: project.env } : {}), ...(project.purpose ? { purpose: project.purpose } : {}), ...(project.allow ? { allow: project.allow } : {}), ...(project.provider || project.model ? { defaults: { provider: project.provider ?? null, model: project.model ?? null } } : {}) }));
+    let requests = (projects ?? []).map((project) => ({ ref: project.ref, ...(project.name ? { name: project.name } : {}), ...(project.env ? { env: project.env } : {}), ...(project.purpose ? { purpose: project.purpose } : {}), ...(project.allow ? { allow: project.allow } : {}), ...(project.provider || project.model ? { defaults: { provider: project.provider ?? null, model: project.model ?? null } } : {}) }));
     if (requests.length === 0) {
       if (!query?.trim()) throw new RemoteError("INVALID", "Pass projects (refs from discover_projects) or a query.");
       const found = await remote.discover({ query });
@@ -147,7 +148,7 @@ export const linkProjects = defineTool({
           ? `"${query}" doesn't pick one project clearly. Candidates: ${groups.map((candidate) => `${candidate.name} (${Math.round(candidate.score * 100)}%: ${candidate.copies.map((copy) => `${candidateRef(copy)} on ${copy.hostLabel}`).join(", ")})`).join("; ")}. Call link_projects again with refs.`
           : `No project matches "${query}". Use discover_projects without a query to see everything.`;
       }
-      requests = group.copies.map((copy) => ({ ref: candidateRef(copy) }));
+      requests = group.copies.map((copy) => ({ ref: candidateRef(copy), name: group.name }));
     }
     const result = await remote.link(target, requests);
     const who = target.id === caller.bot.id ? "You now lead" : `${target.name} now leads`;
@@ -403,7 +404,6 @@ export const createProject = defineTool({
   input: z.object({
     host: z.string().min(1).max(100).describe("Host label or server id."),
     path: z.string().min(1).max(1000).describe("Absolute folder on that host."),
-    title: z.string().max(100).optional(),
     clone_url: z.string().max(1000).optional().describe("Git URL to clone into the folder when bootstrapping."),
     bootstrap: z.boolean().optional().describe("Create the folder with a setup agent when it's missing."),
     link_to: z.string().max(100).optional().describe("Bot (name or id) to link the new project to."),
@@ -419,10 +419,12 @@ export const createProject = defineTool({
     if (!entry) throw new RemoteError("HOST_OFFLINE", `No host "${args.host}". Hosts: ${entries.map((candidate) => candidate.label).join(", ")}.`);
     if (!args.path.startsWith("/") && !args.path.startsWith("~")) throw new RemoteError("INVALID", "Give an absolute folder path.");
     try {
-      const handle = await remote.hosts.use(entry.serverId, (api) => api.workspaces.create({ ...(args.title ? { title: args.title } : {}), source: { kind: "directory", path: args.path } }));
+      // open() is idempotent: calling again (after a bootstrap, or to link it) returns the folder's workspace
+      // instead of adding another, and it fails with "Directory not found" when the folder is missing.
+      const handle = await remote.hosts.use(entry.serverId, (api) => api.workspaces.open(args.path));
       const snapshot = handle.current() ?? (await handle.refresh().catch(() => null));
       const projectId = snapshot?.projectId ?? handle.projectId;
-      const lines = [`Created project ${snapshot?.projectDisplayName ?? args.path} on ${entry.label}${projectId ? ` (ref ${entry.serverId}:${projectId})` : ""} with workspace "${snapshot?.title || snapshot?.name || handle.id}".`];
+      const lines = [`Project ${snapshot?.projectDisplayName ?? args.path} on ${entry.label}${projectId ? ` (ref ${entry.serverId}:${projectId})` : ""} is open with workspace "${snapshot?.title || snapshot?.name || handle.id}".`];
       if (args.link_to && projectId) {
         const bot = await subject(caller, args.link_to);
         const result = await remote.link(bot, [{ ref: `${entry.serverId}:${projectId}`, ...(args.env ? { env: args.env } : {}), ...(args.purpose ? { purpose: args.purpose } : {}) }]);
@@ -431,16 +433,33 @@ export const createProject = defineTool({
       return lines.join(" ");
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
-      if (!/directory_not_found|Directory not found/i.test(text)) throw error;
+      if (!/directory_not_found|directory not found|does not exist or is not a directory/i.test(text)) throw error;
       if (!args.bootstrap) throw new RemoteError("NO_FOLDER", `${args.path} doesn't exist on ${entry.label}. Call again with bootstrap: true (and clone_url to clone a repo) to create it with a setup agent.`);
-      // A managed workspace on that host runs the setup agent.
-      const setup = await remote.hosts.use(entry.serverId, (api) => api.workspaces.create({ title: "paseo-bots setup", source: { kind: "managed_directory" } }));
+      // The setup agent runs in an existing workspace on that host (the commands use absolute paths). Plugins can't open
+      // projectless (managed) workspaces on other hosts, and opening the parent folder would register it as a project.
+      const setup = await remote.hosts.use(entry.serverId, async (api) => setupWorkspace((await readHostProjects(api, entry.self)).workspaces, args.path));
+      if (!setup) throw new RemoteError("NO_FOLDER", `${args.path} doesn't exist on ${entry.label}, and that host has no open workspace to run a setup agent in. Create the folder there (or open any project on it), then call create_project again.`);
       const commands = [`$ mkdir -p '${args.path.replace(/'/g, "'\\''")}'`, ...(args.clone_url ? [`$ git clone '${args.clone_url.replace(/'/g, "'\\''")}' '${args.path.replace(/'/g, "'\\''")}'`] : [])];
       const task = `Prepare a project folder on this machine. Run exactly these shell commands, then report whether they succeeded and list the folder's top-level files:\n${commands.join("\n")}`;
-      const result = await startDispatch(remote, { bot: caller.bot, chatId: caller.agentId }, { link: null, serverId: entry.serverId, hostLabel: entry.label, projectName: args.path.split("/").pop() || "setup", env: "", workspace: { id: setup.id, name: "paseo-bots setup" }, maxConcurrent: 4, purpose: "bootstrap" }, { task, title: `Set up ${args.path}`, requestKey: `bootstrap:${entry.serverId}:${args.path}:${args.clone_url ?? ""}` });
+      const result = await startDispatch(remote, { bot: caller.bot, chatId: caller.agentId }, { link: null, serverId: entry.serverId, hostLabel: entry.label, projectName: args.path.split("/").pop() || "setup", env: "", workspace: { id: setup.id, name: setup.name }, maxConcurrent: 4, purpose: "bootstrap" }, { task, title: `Set up ${args.path}`, requestKey: `bootstrap:${entry.serverId}:${args.path}:${args.clone_url ?? ""}` });
       return `${args.path} didn't exist on ${entry.label}, so a setup agent is creating it${args.clone_url ? ` and cloning ${args.clone_url}` : ""} (dispatch ${result.row.id}). When its report says done, call create_project again with the same host and path${args.link_to ? " and link_to" : ""}.`;
     }
   },
 });
+
+/** The workspace to run a bootstrap agent in: the closest one above the target folder, else the most general (shortest path). */
+function setupWorkspace(workspaces: readonly { id: string; workspaceDirectory?: string | null; title?: string | null; name?: string | null }[], target: string): { id: string; name: string } | null {
+  const scored = workspaces
+    .filter((workspace) => workspace.workspaceDirectory)
+    .map((workspace) => {
+      const directory = workspace.workspaceDirectory!.replace(/\/+$/, "");
+      return { workspace, directory, above: target.startsWith(`${directory}/`) };
+    })
+    // Workspaces in the missing folder itself are stale (it was deleted): their agents can't start.
+    .filter(({ directory }) => directory !== target.replace(/\/+$/, "") && !directory.startsWith(`${target.replace(/\/+$/, "")}/`))
+    .sort((a, b) => Number(b.above) - Number(a.above) || (a.above ? b.directory.length - a.directory.length : a.directory.length - b.directory.length));
+  const best = scored[0];
+  return best ? { id: best.workspace.id, name: workspaceName(best.workspace) } : null;
+}
 
 export const PROJECT_TOOLS = [listProjects, discoverProjects, linkProjects, unlinkProject, updateProjectNotes, delegateTask, messageAgent, checkAgent, listMyAgents, stopAgent, createWorkspace, projectActivity, fleetOverview, createProject];

@@ -52,6 +52,8 @@ interface WorkspaceHandle {
   };
 }
 
+type ProviderSnapshot = { entries: { provider: string; models?: { id: string; isDefault?: boolean; isSelectable?: boolean }[] }[] };
+
 export interface ChatApi {
   readonly projects: { list(): Promise<{ projects: ChatWorkspace[] }> };
   readonly workspaces: {
@@ -60,7 +62,11 @@ export interface ChatApi {
     open(path: string): Promise<WorkspaceHandle>;
     create(options: { title: string; background: true; source: { kind: "directory"; path: string; projectId?: string } }): Promise<WorkspaceHandle>;
   };
-  readonly providers: { snapshot(): Promise<{ entries: { provider: string; models?: { id: string; isDefault?: boolean; isSelectable?: boolean }[] }[] }> };
+  readonly providers: {
+    snapshot(): Promise<ProviderSnapshot>;
+    /** Resolves once the daemon's lazy provider discovery has finished (right after a daemon start the snapshot can still be empty). */
+    waitForReady?(options?: { timeoutMs?: number }): Promise<ProviderSnapshot>;
+  };
 }
 
 /**
@@ -152,9 +158,10 @@ export async function startBotChat(api: ChatApi, input: StartChatInput): Promise
 }
 
 async function resolveDefaultModel(api: ChatApi, provider: string): Promise<string> {
-  const snapshot = await api.providers.snapshot();
-  const entry = snapshot.entries.find((candidate) => candidate.provider === provider);
-  const model = defaultModelId(entry?.models ?? []);
+  const pick = (snapshot: ProviderSnapshot) => defaultModelId(snapshot.entries.find((candidate) => candidate.provider === provider)?.models ?? []);
+  let model = pick(await api.providers.snapshot());
+  // Right after the daemon starts, discovery may not have listed the provider's models yet.
+  if (!model && api.providers.waitForReady) model = pick(await api.providers.waitForReady({ timeoutMs: 15_000 }).catch(() => ({ entries: [] })));
   if (!model) throw new Error(`${provider} has no models available. Pick a model in the bot's settings.`);
   return model;
 }

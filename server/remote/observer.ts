@@ -1,6 +1,6 @@
 import { foldText } from "../../shared/activity";
 import { BOT_LABEL } from "../../shared/bot";
-import { DISPATCHED_BY_LABEL, type Activity, type LinkWorkspace, type ProjectLink } from "../../shared/projects";
+import { DISPATCHED_BY_LABEL, PURPOSE_LABEL, type Activity, type LinkWorkspace, type ProjectLink } from "../../shared/projects";
 import type { BotsHost } from "../host";
 import { readHostProjects, workspaceName } from "./discovery";
 import { classifyRemoteError, type RemoteHosts } from "./hosts";
@@ -69,14 +69,10 @@ export class ActivityObserver {
         for (const link of group) if (await this.setStatus(link, "offline", reason)) touched.add(link.botId);
         continue;
       }
-      let data: Awaited<ReturnType<typeof readHostProjects>>;
+      let data: HostData;
       let agents: RawAgent[];
       try {
-        [data, agents] = await this.deps.hosts.use(serverId, async (api) => {
-          const projects = await readHostProjects(api, entry.self);
-          const page = await api.agents.list({ filter: { includeArchived: false, includeBackground: false }, sort: [{ key: "updated_at", direction: "desc" }], page: { limit: 200 } });
-          return [projects, page.entries.map(({ agent }) => agent as unknown as RawAgent)] as const;
-        }, { checkOnline: false });
+        [data, agents] = await this.readHost(serverId, entry.self);
       } catch (error) {
         const offline = classifyRemoteError(error) === "host_offline";
         for (const link of group) if (await this.setStatus(link, offline ? "offline" : link.status, error instanceof Error ? error.message : String(error))) touched.add(link.botId);
@@ -90,6 +86,27 @@ export class ActivityObserver {
     if (touched.size) this.deps.touched([...touched]);
   }
 
+  /**
+   * Takes the baseline of a just-linked project right away, so direct work that happens before the next
+   * pass is recorded instead of being swallowed into the baseline. No-op when a baseline exists.
+   */
+  async baseline(link: ProjectLink, self: boolean): Promise<void> {
+    const [data, agents] = await this.readHost(link.serverId, self);
+    const { ids, mine } = linkView(link, data, agents);
+    await this.deps.activity.change((state) => {
+      if (state.seen[link.id]) return;
+      state.seen[link.id] = { workspaces: [...ids], agents: Object.fromEntries(mine.map((agent) => [agent.id, agent.status ?? "idle"])) };
+    });
+  }
+
+  private readHost(serverId: string, self: boolean): Promise<readonly [HostData, RawAgent[]]> {
+    return this.deps.hosts.use(serverId, async (api) => {
+      const projects = await readHostProjects(api, self);
+      const page = await api.agents.list({ filter: { includeArchived: false, includeBackground: false }, sort: [{ key: "updated_at", direction: "desc" }], page: { limit: 200 } });
+      return [projects, page.entries.map(({ agent }) => agent as unknown as RawAgent)] as const;
+    }, { checkOnline: false });
+  }
+
   private async setStatus(link: ProjectLink, status: ProjectLink["status"], reason: string | null): Promise<boolean> {
     const stale = !link.verifiedAt || Date.now() - Date.parse(link.verifiedAt) > VERIFY_EVERY_MS;
     if (link.status === status && link.statusReason === reason && !stale) return false;
@@ -99,15 +116,12 @@ export class ActivityObserver {
   }
 
   /** Returns whether the bot's memory file should be rebuilt. */
-  private async scanLink(link: ProjectLink, hostLabel: string, data: Awaited<ReturnType<typeof readHostProjects>>, agents: RawAgent[], botNames: ReadonlyMap<string, string>, serverId: string): Promise<boolean> {
+  private async scanLink(link: ProjectLink, hostLabel: string, data: HostData, agents: RawAgent[], botNames: ReadonlyMap<string, string>, serverId: string): Promise<boolean> {
     const project = data.projects.find((candidate) => candidate.projectId === link.projectId);
     if (!project) return this.setStatus(link, "missing", "The project is no longer on this host.");
     let changed = await this.setStatus(link, "ok", null);
     const now = new Date().toISOString();
-    const workspaces = data.workspaces.filter((workspace) => workspace.projectId === link.projectId);
-    const ids = new Set(workspaces.map((workspace) => workspace.id));
-    const names = new Map(workspaces.map((workspace) => [workspace.id, workspaceName(workspace)]));
-    const mine = agents.filter((agent) => agent.workspaceId && ids.has(agent.workspaceId) && !agent.labels?.[BOT_LABEL] && agent.labels?.[DISPATCHED_BY_LABEL] !== link.botId);
+    const { workspaces, ids, names, mine } = linkView(link, data, agents);
     const base = { botId: link.botId, linkId: link.id, serverId, hostLabel: hostLabel || link.hostLabel, projectName: link.projectName, env: link.env, source: "direct" as const, at: now };
     const found: Omit<Activity, "id">[] = [];
     const replies: { index: number; agentId: string }[] = [];
@@ -172,6 +186,17 @@ export class ActivityObserver {
     }
     return changed;
   }
+}
+
+type HostData = Awaited<ReturnType<typeof readHostProjects>>;
+
+/** A link's workspaces on its host and the agents in them that the bot didn't start itself. */
+function linkView(link: ProjectLink, data: HostData, agents: readonly RawAgent[]) {
+  const workspaces = data.workspaces.filter((workspace) => workspace.projectId === link.projectId);
+  const ids = new Set(workspaces.map((workspace) => workspace.id));
+  const names = new Map(workspaces.map((workspace) => [workspace.id, workspaceName(workspace)]));
+  const mine = agents.filter((agent) => agent.workspaceId && ids.has(agent.workspaceId) && !agent.labels?.[BOT_LABEL] && agent.labels?.[DISPATCHED_BY_LABEL] !== link.botId && agent.labels?.[PURPOSE_LABEL] !== "bootstrap");
+  return { workspaces, ids, names, mine };
 }
 
 function stripSeen(list: readonly LinkWorkspace[]) {

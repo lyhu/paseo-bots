@@ -90,6 +90,16 @@ export class LinkStore {
     });
   }
 
+  /** Drops the links of bots that no longer exist; returns how many were removed. */
+  pruneBots(liveBotIds: ReadonlySet<string>): Promise<number> {
+    return this.change((links) => {
+      const before = links.length;
+      const kept = links.filter((link) => liveBotIds.has(link.botId));
+      links.splice(0, links.length, ...kept);
+      return before - kept.length;
+    });
+  }
+
   remove(id: string): Promise<ProjectLink | null> {
     return this.change((links) => {
       const index = links.findIndex((link) => link.id === id);

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { BOT_LABEL } from "../shared/bot";
-import { DISPATCH_LABEL, DISPATCHED_BY_LABEL, ORIGIN_LABEL, guessEnv, matchScore, projectGroup, type Dispatch, type ProjectCandidate } from "../shared/projects";
+import { DISPATCH_LABEL, DISPATCHED_BY_LABEL, ORIGIN_LABEL, PURPOSE_LABEL, groupName, guessEnv, matchScore, projectGroup, type Dispatch, type ProjectCandidate } from "../shared/projects";
 import { bestGroup, groupCandidates, parseCandidateRef } from "../server/remote/discovery";
 import { resolveLink, startDispatch, messageDispatch, stopDispatch } from "../server/remote/dispatch";
 import { RemoteError, classifyRemoteError } from "../server/remote/hosts";
@@ -83,7 +83,7 @@ class FakeHost {
 
   api(world?: FakeWorld): unknown {
     const host = this;
-    return {
+    const api = {
       hosts: {
         list: async () => ({ self: { serverId: host.serverId, label: host.label }, hosts: (world?.others ?? []).map((other) => ({ registrationId: other.serverId, serverId: other.serverId, label: other.label, status: other.online ? "online" : "offline", enabled: true, error: null, targetDescription: other.label })) }),
         client: async (serverId: string) => {
@@ -103,6 +103,13 @@ class FakeHost {
           const workspace = { id: `w-${host.serverId}-${++host.seq}`, projectId, name: title ?? "ws", title: title ?? null, workspaceDirectory: source.path ?? "/managed", branch: null };
           host.workspaces.push(workspace);
           return { id: workspace.id, name: workspace.name, projectId, current: () => ({ ...workspace, projectDisplayName: title ?? null }), refresh: async () => workspace };
+        },
+        // Like Paseo: the folder's existing workspace, else a new one; a missing folder fails.
+        open: async (path: string) => {
+          host.check();
+          const existing = host.workspaces.find((workspace) => workspace.workspaceDirectory === path && !workspace.archivedAt);
+          if (existing) return { id: existing.id, name: existing.name, projectId: existing.projectId, current: () => ({ ...existing, projectDisplayName: null }), refresh: async () => existing };
+          return api.workspaces.create({ source: { kind: "directory", path } });
         },
         ref: (workspaceId: string) => ({
           agents: {
@@ -149,6 +156,7 @@ class FakeHost {
         }),
       },
     };
+    return api;
   }
 }
 
@@ -308,6 +316,10 @@ describe("project discovery", () => {
     expect(projectGroup(a)).toBe(projectGroup(b));
     expect(projectGroup(c)).toBe("name:shop");
     expect(groupCandidates([a, b])[0]!.copies).toHaveLength(2);
+    // Copies share one name (shop@dev, shop@prod) even when a folder is called shop-prod.
+    expect(groupName(b)).toBe("shop");
+    expect(groupName({ projectKey: "remote:git@host:acme/billing.git", rootPath: "/srv/x", projectName: "x" })).toBe("billing");
+    expect(groupName(c)).toBe("shop");
     expect(bestGroup([a, b, c])).toBeNull();
     expect(bestGroup([a, b, { ...c, score: 0.6 }])?.copies).toHaveLength(2);
     expect(parseCandidateRef("srv-b:p-1")).toEqual({ serverId: "srv-b", projectId: "p-1" });
@@ -343,6 +355,11 @@ describe("project links and remote dispatch", () => {
     expect(prompt).toContain("shop@dev");
     expect(prompt).toContain("development copy");
     expect(await services.prompt(OPS)).toBeNull();
+    // A deleted bot's links go away; an unreadable (empty) bot list never wipes them.
+    expect(await services.links.pruneBots(new Set([LEAD.id, OPS.id]))).toBe(0);
+    expect(await services.links.pruneBots(new Set([OPS.id]))).toBe(2);
+    expect(await services.links.forBot(LEAD.id)).toHaveLength(0);
+    await services.link(LEAD, group.copies.map((copy) => ({ ref: `${copy.serverId}:${copy.projectId}` })));
     await services.writeMemory(LEAD.id);
     expect(await readFile(memoryFilePath(LEAD.id, "projects.md"), "utf8")).toContain("### shop@prod — host prod-1");
   });
@@ -428,13 +445,15 @@ describe("project links and remote dispatch", () => {
     expect(world.self.sent.some((message) => message.text.includes("Done at last."))).toBe(true);
   });
 
-  it("records what people do directly in a linked project, after a quiet first pass", async () => {
+  it("records what people do directly in a linked project, with the baseline taken when it's linked", async () => {
     const { services, dev } = setup();
     const found = await services.discover({ query: "shop" });
+    const devCopy = bestGroup(found.candidates)!.copies.find((copy) => copy.serverId === dev.serverId)!;
+    // Work from before the link is history, not news.
+    dev.addAgent({ workspaceId: devCopy.workspaces.find((workspace) => workspace.name === "main")!.id, status: "idle", title: "old chat", lastUserMessageAt: "2026-01-01T00:00:00.000Z" });
     await services.link(LEAD, bestGroup(found.candidates)!.copies.map((copy) => ({ ref: `${copy.serverId}:${copy.projectId}` })));
     const link = resolveLink(await services.links.forBot(LEAD.id), "dev");
     const main = link.workspaces.find((workspace) => workspace.name === "main")!;
-    dev.addAgent({ workspaceId: main.id, status: "idle", title: "old chat", lastUserMessageAt: "2026-01-01T00:00:00.000Z" });
     await services.observer.tick();
     expect((await services.activity.forBot(LEAD.id)).filter((entry) => entry.source === "direct")).toHaveLength(0);
 
@@ -448,6 +467,23 @@ describe("project links and remote dispatch", () => {
     expect(direct.map((entry) => entry.kind)).toEqual(["workspace_created", "agent_started", "agent_finished"]);
     expect(direct[2]!.summary).toContain("Fixed the login redirect.");
     expect((await services.links.get(link.id))?.workspaces.some((workspace) => workspace.id === "w-new")).toBe(true);
+  });
+
+  it("records direct work done between linking and the next pass", async () => {
+    const { services, dev } = setup();
+    const found = await services.discover({ query: "shop" });
+    await services.link(LEAD, bestGroup(found.candidates)!.copies.map((copy) => ({ ref: `${copy.serverId}:${copy.projectId}` })));
+    const link = resolveLink(await services.links.forBot(LEAD.id), "dev");
+    dev.workspaces.push({ id: "w-quick", projectId: link.projectId, name: "quick", title: "quick", workspaceDirectory: "/srv/shop-quick", branch: "quick" });
+    const quick = dev.addAgent({ workspaceId: "w-quick", status: "running", title: "quick fix", lastUserMessageAt: new Date().toISOString() });
+    dev.finish(quick.id, "idle", "Done quickly.");
+    // Setup agents of create_project aren't project work.
+    const setupAgent = dev.addAgent({ workspaceId: "w-quick", status: "running", title: "Builder: Set up /srv/x", labels: { [DISPATCHED_BY_LABEL]: "bot-builder", [PURPOSE_LABEL]: "bootstrap" }, lastUserMessageAt: new Date().toISOString() });
+    dev.finish(setupAgent.id, "idle", "made the folder");
+    await services.observer.tick();
+    const direct = (await services.activity.forBot(LEAD.id)).filter((entry) => entry.source === "direct");
+    expect(direct.map((entry) => entry.kind)).toEqual(["workspace_created", "agent_finished"]);
+    expect(direct[1]!.summary).toContain("Done quickly.");
   });
 });
 
@@ -480,11 +516,16 @@ describe("project tools", () => {
     const withRemote = Object.assign(Object.create(null), host as object, { requireRemote: () => services }) as never;
     const caller = { bot: BUILDER, agentId: "chat-builder", host: withRemote, relay: null as never };
     const created = await tool("create_project").run({ host: "prod-1", path: "/exists/ops", link_to: "Fleet Ops", env: "prod" }, caller);
-    expect(created).toContain("Created project");
+    expect(created).toContain("is open with workspace");
     expect(created).toContain("Linked it to Fleet Ops");
+    // Calling again reuses the folder's workspace instead of opening another one.
+    const workspacesBefore = prod.workspaces.length;
+    await tool("create_project").run({ host: "prod-1", path: "/exists/ops", link_to: "Fleet Ops" }, caller);
+    expect(prod.workspaces.length).toBe(workspacesBefore);
     await expect(tool("create_project").run({ host: "prod-1", path: "/nowhere/new" }, caller)).rejects.toThrow("NO_FOLDER");
     const bootstrap = await tool("create_project").run({ host: "prod-1", path: "/nowhere/new", bootstrap: true, clone_url: "https://example.com/r.git" }, caller);
     expect(bootstrap).toContain("setup agent");
     expect(prod.creates.at(-1)?.prompt).toContain("$ git clone 'https://example.com/r.git' '/nowhere/new'");
+    expect(prod.creates.at(-1)?.labels?.["paseo-bots.purpose"]).toBe("bootstrap");
   });
 });

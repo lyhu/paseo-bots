@@ -1,6 +1,6 @@
 import { foldText } from "../../shared/activity";
 import { isBotLocal, type Bot } from "../../shared/bot";
-import { isActiveDispatch, linkLabel, type Activity, type LinkAction, type LinkDefaults, type ProjectLink } from "../../shared/projects";
+import { groupName, isActiveDispatch, linkLabel, projectGroup, type Activity, type LinkAction, type LinkDefaults, type ProjectLink } from "../../shared/projects";
 import type { BotsHost } from "../host";
 import { candidatesOf, discoverProjects, parseCandidateRef, readHostProjects, type DiscoveryResult } from "./discovery";
 import { RemoteError, RemoteHosts } from "./hosts";
@@ -16,6 +16,8 @@ import { RemoteWatcher, type WatcherOptions } from "./watcher";
 
 export interface LinkRequest {
   ref: string;
+  /** Name shared by every copy of the project ("shop" for shop@dev, shop@prod); defaults to the repository or folder name. */
+  name?: string;
   env?: string;
   purpose?: string;
   allow?: LinkAction[];
@@ -55,7 +57,7 @@ export class RemoteServices {
     this.watcher.start();
     this.observer.start();
     // The first pass waits for a Paseo API (fallback or borrowed).
-    const first = setTimeout(() => void this.watcher.resume().then(() => this.observer.tick()), 5_000);
+    const first = setTimeout(() => void this.prune().catch(() => 0).then(() => this.watcher.resume()).then(() => this.observer.tick()), 5_000);
     first.unref?.();
   }
 
@@ -105,7 +107,15 @@ export class RemoteServices {
     return projectsPrompt({ links, dispatches, activity, fleetAdmin: bot.fleetAdmin === true });
   }
 
+  /** Removes links left behind by deleted bots. Never runs on an empty bot list (settings not readable yet). */
+  async prune(): Promise<number> {
+    const bots = await this.host.bots().catch(() => []);
+    if (bots.length === 0) return 0;
+    return this.links.pruneBots(new Set(bots.map((bot) => bot.id)));
+  }
+
   async discover(input: { query?: string; hosts?: string[] }): Promise<DiscoveryResult> {
+    await this.prune().catch(() => 0);
     const bots = await this.host.bots();
     return discoverProjects(this.hosts, { ...input, links: await this.links.all(), botNames: new Map(bots.map((bot) => [bot.id, bot.name])) });
   }
@@ -127,7 +137,10 @@ export class RemoteServices {
         const candidate = candidatesOf(entry, data, [], new Map(), "").find((item) => item.projectId === ref.projectId);
         if (!candidate) { errors.push(`${request.ref}: no such project on ${entry.label}.`); continue; }
         const now = new Date().toISOString();
-        const existing = (await this.links.forBot(bot.id)).find((link) => link.serverId === entry.serverId && link.projectId === candidate.projectId);
+        const mine = await this.links.forBot(bot.id);
+        const existing = mine.find((link) => link.serverId === entry.serverId && link.projectId === candidate.projectId);
+        // Another copy of the same project already linked: reuse its name so they read shop@dev, shop@prod.
+        const sameProject = mine.find((link) => projectGroup(link) === projectGroup(candidate));
         const result = await this.links.upsert({
           ...(existing ?? {}),
           botId: bot.id,
@@ -135,7 +148,7 @@ export class RemoteServices {
           hostLabel: entry.label,
           projectId: candidate.projectId,
           projectKey: candidate.projectKey,
-          projectName: candidate.projectName,
+          projectName: (request.name?.trim() || existing?.projectName || sameProject?.projectName || groupName(candidate)).slice(0, 100),
           rootPath: candidate.rootPath,
           env: (request.env ?? existing?.env ?? candidate.envGuess).trim().slice(0, 24),
           purpose: foldText(request.purpose ?? existing?.purpose ?? "", 1000),
@@ -151,6 +164,7 @@ export class RemoteServices {
         }, now);
         if (result.created) {
           created++;
+          await this.observer.baseline(result.link, entry.self).catch(() => undefined);
           await this.record([{ botId: bot.id, linkId: result.link.id, serverId: entry.serverId, hostLabel: entry.label, projectName: result.link.projectName, env: result.link.env, kind: "linked", workspaceId: null, workspaceName: null, agentId: null, source: "bot", title: `linked ${linkLabel(result.link)} on host ${entry.label}`, summary: result.link.rootPath ?? "", at: now }]);
         }
         linked.push(result.link);

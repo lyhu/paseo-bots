@@ -1,7 +1,7 @@
 import type { Bot } from "../../shared/bot";
 import { defaultModelId } from "../../shared/bot";
 import { foldText } from "../../shared/activity";
-import { DISPATCHED_BY_LABEL, DISPATCH_LABEL, DISPATCH_METADATA, LINK_LABEL, ORIGIN_LABEL, isActiveDispatch, linkLabel, type Dispatch, type ProjectLink } from "../../shared/projects";
+import { DISPATCHED_BY_LABEL, DISPATCH_LABEL, DISPATCH_METADATA, LINK_LABEL, ORIGIN_LABEL, PURPOSE_LABEL, isActiveDispatch, linkLabel, type Dispatch, type ProjectLink } from "../../shared/projects";
 import { newUuid } from "../../shared/uuid";
 import type { PaseoApi } from "../paseo";
 import { workspaceName } from "./discovery";
@@ -57,13 +57,15 @@ export async function resolveWorkspace(api: PaseoApi, link: ProjectLink, ref: st
     ?? live[0];
   if (preferred) return named(preferred);
   if (!allowCreate || !link.rootPath) throw new RemoteError("NO_WORKSPACE", `${linkLabel(link)} has no open workspace.`);
-  const handle = await api.workspaces.create({ title: link.projectName || "main", source: { kind: "directory", path: link.rootPath, projectId: link.projectId } });
+  const handle = await api.workspaces.open(link.rootPath);
   return { id: handle.id, name: handle.name ?? link.projectName ?? "main" };
 }
 
 /** provider/model for the remote agent: explicit, the link's default, the bot's own provider, else the host's first. */
 export async function resolveProvider(api: PaseoApi, wanted: { provider?: string | null; model?: string | null }, link: Pick<ProjectLink, "defaults"> | null, bot: Bot): Promise<{ provider: string; model: string; note: string | null }> {
-  const snapshot = await api.providers.snapshot();
+  let snapshot = await api.providers.snapshot();
+  // Right after a daemon starts, provider discovery may still be running.
+  if (!snapshot.entries.some((entry) => ((entry as { models?: unknown[] }).models?.length ?? 0) > 0)) snapshot = await api.providers.waitForReady({ timeoutMs: 15_000 }).catch(() => snapshot);
   const entries = snapshot.entries as unknown as { provider: string; enabled?: boolean; status?: string; models?: { id: string; isDefault?: boolean; isSelectable?: boolean }[] }[];
   const usable = entries.filter((entry) => entry.enabled !== false && (entry.models?.length ?? 0) > 0);
   const order = [wanted.provider, link?.defaults.provider, bot.provider].filter((value): value is string => Boolean(value));
@@ -162,7 +164,7 @@ export async function startDispatch(services: RemoteServices, requester: Request
       config: { provider: `${prepared.provider.provider}/${prepared.provider.model}`, ...(target.link?.defaults.modeId ? { modeId: target.link.defaults.modeId } : {}) },
       prompt: workerPrompt({ botName: requester.bot.name, hostLabel: self.label, where, task: input.task, purpose: target.purpose }),
       title: `${requester.bot.name}: ${title}`.slice(0, 200),
-      labels: { [DISPATCH_LABEL]: id, [DISPATCHED_BY_LABEL]: requester.bot.id, [ORIGIN_LABEL]: self.serverId, ...(target.link ? { [LINK_LABEL]: target.link.id } : {}) },
+      labels: { [DISPATCH_LABEL]: id, [DISPATCHED_BY_LABEL]: requester.bot.id, [ORIGIN_LABEL]: self.serverId, ...(target.link ? { [LINK_LABEL]: target.link.id } : {}), ...(target.purpose === "bootstrap" ? { [PURPOSE_LABEL]: "bootstrap" } : {}) },
       metadata: { [DISPATCH_METADATA]: { dispatchId: id, botId: requester.bot.id, botName: requester.bot.name, chatId: requester.chatId, linkId: target.link?.id ?? null, title } },
       parent: { serverId: self.serverId, agentId: requester.chatId },
       background: false,

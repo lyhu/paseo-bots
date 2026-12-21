@@ -1,4 +1,4 @@
-import { guessEnv, matchScore, projectGroup, type HostScan, type ProjectCandidate, type ProjectLink } from "../../shared/projects";
+import { groupName, guessEnv, matchScore, projectGroup, type HostScan, type ProjectCandidate, type ProjectLink } from "../../shared/projects";
 import { botsHomePath } from "../bot-home";
 import type { PaseoApi } from "../paseo";
 import type { HostEntry, RemoteHosts } from "./hosts";
@@ -107,7 +107,7 @@ export function groupCandidates(candidates: readonly ProjectCandidate[]): Candid
   const groups = new Map<string, CandidateGroup>();
   for (const candidate of candidates) {
     const key = projectGroup(candidate);
-    const group = groups.get(key) ?? { key, name: candidate.projectName, score: 0, copies: [] };
+    const group = groups.get(key) ?? { key, name: groupName(candidate), score: 0, copies: [] };
     group.copies.push(candidate);
     group.score = Math.max(group.score, candidate.score);
     groups.set(key, group);

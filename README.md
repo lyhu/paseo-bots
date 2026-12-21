@@ -17,6 +17,7 @@ Personal bots for [Paseo](https://paseo.sh). Give each bot instructions, a model
 | **Skills & Tools** | One library of skills and MCP servers, switched on per bot. Import skills from GitHub and MCP servers from Claude Code, Claude Desktop or Cursor. |
 | **Learning** | Send `/learn` after a task and the bot writes it up as a skill. |
 | **Connected apps** | Apps such as Gmail, Slack and Notion from [Composio's](https://composio.dev) catalog, with several named accounts per app. |
+| **Projects across hosts** | One bot leads one project whose dev, test and prod copies live on different Paseo hosts: it finds and links every copy, starts agents there, gets their reports back, and remembers what each copy is for. A built-in **Bot Builder** creates such bots and projects; an ops bot answers other bots and collects live facts on the hosts. |
 | **Paseo tools** | Bots can start other agents, open workspaces, set up schedules and use the browser. |
 | **Interactive chat** | Review editable drafts, answer forms, select options and confirm actions in the conversation. Completed tool steps collapse together; search results have source cards. |
 | **Conversations** | Threads beneath each bot, pinned chats, saved messages, search and device-local reply drafts. Handoff cards link to another bot's conversation. |
@@ -141,6 +142,12 @@ With teams, the Bots screen gets a tab for each team, and **Other bots** for bot
 Bot and team files can include memory and skills. Imported routines start paused, imported skills need review, and MCP credentials must be entered again. Chat history, saved-message bookmarks and device drafts are not included.
 
 Whether a bot may ask others for help is set in its settings under **Permissions → Contact other bots**: **Ask first**, **Allowed** or **Off**.
+
+### Projects across hosts
+
+Connect your other Paseo machines to the host running Bots (`paseo host add ws://10.0.0.11:6767 --label dev-node`), create a bot from the **Bot Builder** role, and ask it for a bot that leads your project. It finds the project's copies on every host, proposes the bot on a card, and links the copies once you save. From then on, talk to the lead bot: it starts agents in the right copy (`delegate_task`), the agent's report comes back to the chat, and what it learns goes into `memory/projects.md` and every new chat. Work people do directly on those hosts shows up under **Project activity**. Bots ask each other with `ask_bot`; the **Fleet Ops** role answers from memory or collects live facts with agents on the hosts.
+
+Manage links in a bot's settings under **Projects**. Step-by-step guide (Chinese): [docs/projects-guide.zh-CN.md](docs/projects-guide.zh-CN.md); design: [ADR 0001](docs/adr/0001-project-links-and-remote-dispatch.md).
 
 ### Skills & Tools
 

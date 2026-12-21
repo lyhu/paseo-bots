@@ -16,6 +16,13 @@
 - **Inbox / Pending**：所有等待用户回答的事项，包括 permissions、proposals、interactions、tasks 与 gates。
 - **Receipt**：某次写入后记录下来的事实。task receipt 是 worker 的上报；fleet receipt（binding）是逻辑资源解析到的真实 id。两者不是同一个东西，跨上下文时必须带限定词。
 - **Fleet manifest**：一份 `fleet/v1` 环境描述；**binding** 是 manifest 中某个逻辑资源在 daemon 上的真实 id。
+- **Project link**：某个 Bot 负责某台 host 上某个 Paseo project 的记录（`serverId + projectId`），带 env 标签（dev/test/prod）、purpose、notes、权限（dispatch/manage）与 workspace 说明。同一项目在多台 host 上的副本各有一条 link，显示为 `name@env`。存在插件数据目录，不进 settings、不随导出。
+- **Remote dispatch**：Bot 通过 `delegate_task` 在某个 project link 的 host 上启动的 agent，及其在本地账本里的一行记录（dispatch id、状态、报告）。与 task 体系的 **Dispatch / Attempt** 不同，跨上下文时说 remote dispatch。
+- **RemoteWatcher**（`server/remote/watcher.ts`）：跟踪 remote dispatch 的后台对账器，状态变化时把 `[Remote agent report …]` 投递回发起的 bot chat。
+- **Activity observer**（`server/remote/observer.ts`）：巡检已关联 project，把人在 host 上的直接操作（新 workspace、非 bot 启动的 agent）记为 `direct` 活动，写入 bot 的项目记忆。
+- **Project memory**：`memory/projects.md` 与系统提示词的 Projects 段，由 links、notes 与活动生成。
+- **Fleet admin**：Bot 上的本地授权（`fleetAdmin`），可查看全部 host、在任意 host 建 project / workspace、替其他 Bot 管理 link；导入时剥离。
+- **Bot Builder**：内置模板 `builder`，默认 fleet admin，用 `propose_changes` 创建负责人 Bot 并关联项目。
 - **Library**：共享的 skills 与 MCP server 定义；每个 Bot 选择启用哪些。
 - **App**：Composio 目录里的连接应用；每个 Bot 有独立的账号与工具权限。
 
@@ -42,6 +49,7 @@
 - **Domain registration**（`server/registration/*`）：每个领域自己注册 RPC handler、策略与生命周期；`index.server.ts` 只做组合根。
 - **RPC contracts**（`shared/rpc/*` + `shared/rpc.ts` barrel）：按领域分组的 Zod 契约；`shared/rpc.ts` 只做 re-export，旧 import 路径不变。
 - **Fleet receipt**（`shared/fleet.ts` + `server/fleet/state.ts`）：只保存逻辑资源到真实 id 的身份与验证时间；期望值不再写进回执。
+- **Remote services**（`server/remote/index.ts`）：项目跨机能力的门面：host 连接、links / dispatches / activity 三个 store、发现、链接、记忆重建、watcher 与 observer 的生命周期。
 - **Job catalog spec**（`tests/support/jobs.ts`）：仅测试使用的 fleet job catalog 检测规格；尚未接入生产链路，生产代码不得 import。
 
 
