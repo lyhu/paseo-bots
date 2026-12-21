@@ -46,12 +46,16 @@ function byProject(links: readonly ProjectLink[]): [string, ProjectLink[]][] {
   return [...groups.entries()].map(([key, group]) => [key, group.sort((a, b) => rank(a) - rank(b) || a.hostLabel.localeCompare(b.hostLabel))] as [string, ProjectLink[]]);
 }
 
+function activitySource(entry: Activity, botLabel: string): string {
+  return entry.source === "panel" ? "user via panel" : entry.source === "bot" ? botLabel : "direct";
+}
+
 export function activityLine(entry: Activity, now?: Date): string {
   const when = now ? ago(entry.at, now) : localTime(new Date(entry.at));
   const where = `${entry.projectName || "project"}@${entry.env || entry.hostLabel || "host"}`;
   const ws = entry.workspaceName ? ` · workspace "${entry.workspaceName}"` : "";
   const what = entry.summary ? `${entry.title}: ${entry.summary}` : entry.title;
-  return projectLine(`- ${when} · ${where}${ws} · ${entry.source === "bot" ? "you" : "direct"} · ${projectLine(what, 300)}`);
+  return projectLine(`- ${when} · ${where}${ws} · ${activitySource(entry, "you")} · ${projectLine(what, 300)}`);
 }
 
 /** The "Projects" section of a bot's system prompt; null when it has nothing to say. */
@@ -71,7 +75,10 @@ export function projectsPrompt(input: { links: readonly ProjectLink[]; dispatche
         const allow = ["read", ...link.allow].join("+");
         lines.push(`- ${linkLabel(link)} [link ${link.id}] host ${link.hostLabel || link.serverId} (${statusText(link, now)}), ${link.rootPath ?? "no folder"}, allows ${allow}.${link.purpose ? ` Purpose: ${projectLine(link.purpose, 200)}` : ""}${link.notes ? ` Notes: ${projectLine(link.notes, NOTES_IN_PROMPT)}` : ""}`);
         const workspaces = link.workspaces.filter((workspace) => !workspace.archived).slice(0, 8);
-        if (workspaces.length) lines.push(`  workspaces: ${countedNames(workspaces.map((workspace) => `${workspace.name}${workspace.branch ? ` (${workspace.branch})` : ""}${workspace.notes ? ` — ${projectLine(workspace.notes, 120)}` : ""}`), "; ")}`);
+        // Share the original 8 × 120 character budget among workspaces that have notes.
+        const noted = workspaces.filter((workspace) => workspace.notes).length;
+        const noteLimit = Math.min(NOTES_IN_PROMPT, Math.floor(960 / Math.max(1, noted)));
+        if (workspaces.length) lines.push(`  workspaces: ${countedNames(workspaces.map((workspace) => `${workspace.name}${workspace.branch ? ` (${workspace.branch})` : ""}${workspace.notes ? ` — ${projectLine(workspace.notes, noteLimit)}` : ""}`), "; ")}`);
       }
     }
   }
@@ -155,7 +162,7 @@ export async function cleanProjectsTopic(botId: string): Promise<boolean> {
 export function projectLogLine(entry: Activity): string {
   const where = projectLine(linkLabel(entry), 200).replace(/"/g, "'");
   const what = entry.summary ? `${entry.title}: ${entry.summary}` : entry.title;
-  return `- ${localTime(new Date(entry.at))} · project "${where}" · ${entry.source === "bot" ? "your agent" : "direct"} · ${projectLine(what, 400)}`;
+  return `- ${localTime(new Date(entry.at))} · project "${where}" · ${activitySource(entry, "your agent")} · ${projectLine(what, 400)}`;
 }
 
 export async function logActivity(entries: readonly Activity[]): Promise<void> {

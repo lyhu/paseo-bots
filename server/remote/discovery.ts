@@ -96,18 +96,18 @@ export function byIdOrName<T extends { id: string }>(items: readonly T[], ref: s
   return matches[0];
 }
 
-/**
- * A workspace on a host, for work outside linked projects: by id, title, name or full folder first;
- * then by folder name ("billing" for /srv/billing); then by project name, counting only a project's
- * main checkout so its worktrees don't make the name ambiguous. Each step needs a unique match.
- */
+/** A name can also be another workspace's folder or project. Only ids and full paths take precedence. */
 export function findHostWorkspace<T extends Pick<RawWorkspace, "id" | "title" | "name" | "workspaceDirectory" | "projectDisplayName" | "projectRootPath">>(workspaces: readonly T[], ref: string): T | undefined {
-  const exact = byIdOrName(workspaces, ref, (workspace) => [workspace.title, workspace.name, workspace.workspaceDirectory]);
-  if (exact) return exact;
-  const byFolder = byIdOrName(workspaces, ref, (workspace) => [normalize(workspace.workspaceDirectory).split("/").pop()]);
-  if (byFolder) return byFolder;
-  const mainCheckouts = workspaces.filter((workspace) => !workspace.projectRootPath || !workspace.workspaceDirectory || normalize(workspace.workspaceDirectory) === normalize(workspace.projectRootPath));
-  return byIdOrName(mainCheckouts, ref, (workspace) => [workspace.projectDisplayName]);
+  const key = ref.trim();
+  if (key.startsWith("/")) {
+    const paths = workspaces.filter((workspace) => workspace.workspaceDirectory && normalize(workspace.workspaceDirectory) === normalize(key));
+    return byIdOrName(paths, key, () => [key]);
+  }
+  return byIdOrName(workspaces, key, (workspace) => {
+    const directory = normalize(workspace.workspaceDirectory);
+    const main = directory && directory === normalize(workspace.projectRootPath);
+    return [workspace.title, workspace.name, directory.split("/").pop(), main ? workspace.projectDisplayName : null];
+  });
 }
 
 export function resolveHost(entries: readonly HostEntry[], ref: string): HostEntry {

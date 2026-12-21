@@ -115,7 +115,10 @@ describe("generated project memory", () => {
     const day = localDay(new Date(NOW));
     const chat = '- 09:00 · from chat "project" · ordinary reply';
     await appendDailyLog(botId, chat, new Date(NOW));
-    await logActivity([event]);
+    const panel = ActivitySchema.parse({ ...event, source: "panel", kind: "linked", title: "private-link" });
+    await logActivity([event, panel]);
+    expect(projectsTopic({ botName: bot.name, links: [link], activity: [panel] })).toContain("user via panel · private-link");
+    expect((await readLogDay(botId, day)).text).toContain("user via panel · private-link");
     await appendDailyLog(botId, '- 12:34 · project "multi\nline" · your agent · private-report', new Date(NOW));
     await appendDailyLog(botId, chat, new Date(NOW));
     const { json } = await exportBot({ bot, includeMemory: true }, EMPTY_LIBRARY);
@@ -149,4 +152,11 @@ it("quotes project data separately, masks credentials before truncation and keep
   const long = projectsPrompt({ links: Array(20).fill(links[0]), dispatches, activity, fleetAdmin: false })!;
   expect(long.length).toBeLessThanOrEqual(7_000);
   expect(long.endsWith("</project_data>")).toBe(true);
+});
+
+it("keeps facts following a long workspace path when the project has spare note space", () => {
+  const notes = `QA worktree /srv/${"folder/".repeat(17)}. Node marker: linux-42`;
+  const workspace = { id: "w", name: "qa", branch: "qa", directory: null, notes, archived: false, firstSeenAt: NOW, lastSeenAt: NOW };
+  const prompt = projectsPrompt({ links: [{ ...link, workspaces: [workspace] }], dispatches: [], activity: [], fleetAdmin: false });
+  expect(prompt).toContain("Node marker: linux-42");
 });

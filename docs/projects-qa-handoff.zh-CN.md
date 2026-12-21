@@ -2,7 +2,7 @@
 
 2026-12-21，仓库 `/Users/lyhu/project/paseo-bots`，本地分支 `main`。
 
-**本次交付已合入本地 main，自动化回归通过，真实环境验收仍待完成。** 本文是实施方记录。评审者请自行核实需求、代码、测试和原始日志，并报告反例。
+**最新状态见[验收汇总](projects-acceptance.zh-CN.md)和第 10 节。第 1–6 节是历史记录。第三轮及后续修订保留在本地 main 工作树，尚未提交。** 本文是实施方记录。评审者请自行核实需求、代码、测试和原始日志，并报告反例。
 
 ## 1. 先固定审查范围
 
@@ -116,8 +116,82 @@ npx vitest run tests/projects* tests/chat-placement.test.ts --reporter=verbose
 
 **自动化。** `npm run typecheck` 退出码 0；`npm test` 95 个文件、1013 个用例全部通过。新增回归集中在 `tests/projects.test.ts` 的 `acceptance review regressions` 及 `tests/projects-panel*.test.ts(x)`。
 
-**实机 E2E（第二轮）。** 三个隔离 daemon：A `127.0.0.1:6811`（控制端，装插件）、B `6812`（dev-node）、C `6813`（prod-node），全程未接触 6767。驱动与证据在 `/Users/lyhu/project/paseo-space/bots-v1/e2e-v2/`，最终一次完整运行为 `logs/final-run4-{transcript.md,checks.ndjson,vitest-run.log}`：50 项检查全部通过，覆盖 8 条需求和第二轮全部修复项。
+**实机 E2E（第二轮）。** 三个隔离 daemon：A `127.0.0.1:6811`（控制端，装插件）、B `6812`（dev-node）、C `6813`（prod-node），全程未接触 6767。驱动与证据在 `/Users/lyhu/project/paseo-space/bots-v1/e2e-v2/`，最终一次完整运行为 `logs/final-run4-{transcript.md,checks.ndjson,vitest-run.log}`：50 项脚本断言通过。部分检查只匹配文本或汇总计数，不能单独证明执行地点、测试成功、审批对应关系、两节点独立采集或停止后队列清空。第三轮证据见下。
 
 - 远端执行 Agent 与“有人直接在节点开的 Agent”使用真实模型 `antigravity/gemini-4-neon`，测试输出、主机信息、git remote 均为真实命令结果。
 - Bot 本身用确定性 mock ACP（消息中的 `CALL bots <tool> <json>` 调真实插件工具）。原因：本机 antigravity provider 不向 Agent 暴露任何 MCP 工具（`server bots is not allowed in this context`，见 `logs/agy-mcp-blocked.txt`），属 provider 访问策略，未绕过。因此“Bot 用自然语言自主选择工具”“运维 Bot 已知时直接回答”仍未用真实模型验证，需在支持 MCP 的 provider 上补测。
 - 三个节点在同一台机器上，主机名相同（agy-docker），不能证明真实跨网络部署；真实 UI 未在浏览器中验证，依赖渲染测试。
+
+## 7. 第三轮修订与验收（2026-12-21）
+
+基于 9802e9a 的工作树，见[修订计划](superpowers/plans/2026-12-21-projects-qa-r3.md)。同第 3 节执行类型检查和全量测试，95 个文件、1045 个用例通过。新增用例主要验证权限、并发、状态不确定、节点路由、工作区和模型选择。受控竞态和时间推进以单元测试为准。
+
+本机证据目录为 /Users/lyhu/project/paseo-space/bots-v1/e2e-v3/。分阶段重载本地插件，A/B/C 分别监听回环地址 16811/16812/16813。real.mjs 使用独立的 Paseo 0.22.1、Codex gpt-6.2-sol 和测试 Git 仓库。用户提供自然语言、确认提案和审批工具。logs/actions.ndjson 保存操作，logs/ 下以会话 UUID 开头的 JSON 保存时间线。在证据目录运行 python3 verify.py 可离线复查关键断言。不要将含会话内容的原始日志公开。
+
+| 原始需求 | 实现和现场证据（会话前缀） | 边界 |
+|---|---|---|
+| 1 多负责人 | 构建器 08077 提案创建 Shop Lead、Fleet Ops、Cluster Ops | 需用户批准 |
+| 2 多副本 | 按 Git remote 分组，项目账本中 shop 三副本和 ops 三关联 | 同机独立目录和节点 |
+| 3 发现与关联 | 08077 自主发现和关联，创建后经追问继续 | 未证明单轮无人干预完成 |
+| 4 远端执行 | c7c6 → f1e69 在开发目录跑测试，退出 0、通过 2 项。7c39 → 0820 断言失败，退出 1 并回传 ERR_ASSERTION | done 只表示轮次结束 |
+| 5 记忆 | 项目和工作区笔记，新会话 7c2d 无工具复述标记和测试命令 | 未做长期保留测试 |
+| 6 直接操作 | 在 B 通过 SDK 创建 qa-direct 和 f669，核对活动账本和每日日志 | 未用宿主 UI 手动创建 |
+| 7 构建器 | 08077 打开已有目录、两次 qa-reuse 返回同一 ID、按 shop 目录派到生产副本 a90e | 空目录克隆失败和并发建分支由自动化覆盖 |
+| 8 跨 Bot | cd99 → f04e 查询管理节点，eee1、c6e4 各取本地标记、时间和磁盘用量，32870 无工具复述并回传 cc809 | 管理节点为测试目录，未连接真实集群 |
+
+停止验证见 logs/stop-r3.log，真实节点同键两次追加仅排队一条，停止后队列为空、远端 idle。恢复验证用独立账本模拟缺失 Agent ID，按真实节点标签找回 f1e69，核对 lost、更正和 done。两项直接调用派发模块，未模拟真实网络分区。
+
+浏览器证据位于 browser/run-TunIhM/。Chrome 渲染真实面板组件，检查 390 和 800 宽度、无效输入拦截、合法值写入及重开。宿主容器为模拟，未验证完整应用的插件加载、登录和真实 RPC。driver.test.ts 是另备的 Linux 隔离脚本，本机未跑该脚本。
+
+**实测中发现并复测的差异**
+
+1. 0da274ad 自行关闭通知，审批后未自动取回结果。工具说明已建议现场采集使用异步通知。03439983 打开了通知，但生产 Agent 2610 错把来源主机当成执行环境，负责人如实报告缺项。
+2. 普通任务提示补充目标节点和当前工作区。重载后 bfebc423 自主使用 wait=false、notify=true，b942df23 派发 e1d38315 和 7d3d7c68，批准后在两个目录分别执行 cat 和 date。负责人自动汇总 dev-8C476CEE（21:17:33 CST）和 prod-F1ABBFE8（21:17:39 CST）。此次 Fleet Ops 的任务正文也强调直接执行，不能把成功完全归因于提示改动。
+3. logs/restart-b.log 记录同一 serverId 在线、离线、重新在线。B 重启后已完成的 Agent 也会显示 closed。此前断言模拟丢失后一定找回 done 在重启后失败。真实账本仍为 done，独立丢失账本仅能确认 interrupted。最后修订中断提示，分别保留重启前后两种断言。该提示用新源码直连重启后的节点验证，未重跑全部模型场景。
+
+**发布判断** 本机限定试用通过。规模化上线前需在独立机器上验证真实网络中断、重连、权限和长任务恢复，并在完整宿主 UI 验证插件加载、关联、审批及重开。目标 provider 需实测开放所用 MCP 工具。记录的模型行为不保证其他模型或每一轮都选择相同工具。
+
+## 8. 完整浏览器宿主补验（2026-12-21）
+
+本节更新第 7 节的 UI 结论。完整 Web 宿主的本地项目流程通过。使用本机 Paseo 0.22.1 发行包内的 app-dist，浏览器从本地文件加载发行版静态资源，使用独立浏览器上下文和宿主的初始连接提示。仅放行三个回环测试端口，实际浏览器连接控制端 16811，控制端连接另外两台节点。插件授权、真实 RPC、模型调用和两级审批均走宿主。未覆盖公网资源加载、首次账号登录、原生客户端或真实异机。
+
+证据在 /Users/lyhu/project/paseo-space/bots-v1/e2e-v3/host-ui/。系统 Chrome 中创建项目负责人后会话中断，改用 Playwright Chromium 重新授权并继续。run-5chYeM 记录创建后的空项目面板，run-8jGWra 记录主流程，run-nQx2d2 记录新会话重开验证。浏览器操作记录包括探索时的定位失败。无需起实例即可在该目录运行 python3 verify.py 复核已保存的时间线、面板文本和账本。上轮脚本改为核对原有六条关联 ID，新增 UI 测试 Bot 的三条关联单独校验。
+
+| 检查 | 证据和结果 |
+|---|---|
+| 授权、发现、配置 | 01、03–10。shop 三副本，阻止空值、0、1.5、abc、9。保存并发 2、限制创建工作区、笔记与模型。26、31–34 核对刷新和窄屏保存读回 |
+| UI-531 | 13–25。聊天中展开派发参数并仅允许一次，活跃时禁止解绑。开发目录实际执行 cat ./node.txt 和 git branch --show-current，均退出 0。回传标记 dev-F653089F 和分支 main，刷新后保留 |
+| 面板来源修复 | 原先面板关联和解绑被写成 Bot 发起。现在新记录区分 panel、bot、direct，旧记录保留原样。28–29 验证取消解绑、确认解绑和重新关联，并核对活动与每日日志 |
+| 详情修复 | 原先仅显示 Agent ID 和审批标题。27、34 和 38 核对新增的派发 ID 与请求 ID。没有请求 ID 时不显示空标记 |
+| UI-532 | 35–46。重载修订版后再派新 Agent。比对面板和实际待批请求，在第二个宿主标签页通过 dev-node 的 main 工作区批准一次 inspect_workspace。实际只调用一次，工作区 wks_97eecaa80e8f3806，负责人自动回传 ID 和目录。刷新后仍可见 |
+
+最终自动化结果为类型检查通过、95 个文件 1048 个用例通过、git diff --check 通过。三实例已停止。生产推广仍需在独立机器验证网络中断、重连、审批及任务恢复。
+
+## 9. Mac 到 agy-docker 的补验（2026-12-21）
+
+**范围** 本地 main 9802e9a 加未提交工作树。证据在 /Users/lyhu/project/paseo-space/bots-v1/e2e-docker-GjyqeU/。运行 python3 verify.py 可离线复核。不要重放 run.mjs 或直接操作原实例。logs/actions.ndjson 含 SDK 快照，UUID 开头的 JSON 为时间线，run-6kDeCc 下为浏览器截图和面板文本。原始会话仅供本地核验。
+
+**环境** Mac 用已安装的 Paseo 0.22.1、独立 home 和 16831 运行本地 Bots 源码。Codex 负责人通过浏览器派发。测试专用 TCP 转发 16832 连接 Docker 映射 16767，目标为 agy-dev 容器内已有的 Paseo 0.22.2，主机名 agy-docker。容器项目 /tmp/e2e-docker-gjyqeu 不在共享挂载下，Mac 上无该路径。只断开转发器与控制端的连接。此测试能区分操作系统、文件系统和网络通路，未模拟多台物理机或广域网。
+
+| 项目 | 复核依据 |
+|---|---|
+| 发现和管理 | 面板按项目名搜到一个 Linux 副本。9a3622b8 中两次相同 create_workspace 返回 wks_874319bb9eacd438，logs/worktrees.txt 中只有一个 qa-gjyqeu 分支工作树 |
+| 失败路径 | Docker-01 在模型上游超时时返回 ACP session does not expose model configuration。无远端 ID，未执行任务。修订后明确拒绝的创建错误带派发 ID、目标和脱敏原因。原失败已保留，新的错误文案通过回归测试验证 |
+| 终端 | 独立 SDK 终端验证，logs/terminal-before.json、terminal-after.json 及 bridge.log 显示断连期间任务完成，恢复后同一终端返回标记。此项未用作模型执行凭据 |
+| 执行中断连 | Docker-02 的 6d1a28a3 创建后断开转发约 32 秒。logs/outage.txt 记录同一派发进入 host_offline，再恢复为 done。远端实际输出含 Linux、agy-docker、docker-17e0a5003bb0、main，原聊天 027c85c1 收到完成报告 |
+| 完整模型名 | Docker-03 的 f7696379 传入 gemini-helium-low 和 thinking=low。远端 0bd8acd5 在 qa-gjyqeu 实际检出目录执行命令，退出码 0。两次成功派发均独立读取远端 Agent 的 model 和 thinkingOptionId，确认 gemini-helium 与 low。仅传合并名称的现场验证见第 10 节 |
+
+容器的 Antigravity 适配器将合并 ID 拆成基础模型和档位。节点模型列表中 Helium 默认值为 high。修订前合并名称可能回退到其他模型，且工具不能设置档位。现已补齐解析、校验、远端创建配置和派发回执。实测分阶段重载，Docker-02 早于新增账本 thinking 字段，实际档位见 logs/actions.ndjson 的 show 记录。
+
+## 10. 独立复验和最终增量验证
+
+基线 main@9802e9a，工作树未提交。独立 AI 首轮发现两项重要、三项一般问题，追加复核又发现了等待状态和同步断线问题。逐项复现路径、代码行号和复验结论见[验收汇总](projects-acceptance.zh-CN.md)。下列材料仍在第 9 节证据目录中。
+
+- 记忆对照。工作区笔记 229 字，旧拼装截掉了后半段。00a4fbdf 仅能确认 main 的标记。修订后 4e4c3ca8 在新对话中面对同样的问题，无工具复述 qa-gjyqeu 的用途、主机及标记。见截图 31、33 和两次 prompt 摘录。
+- Docker-04、05、06 仅传 `model=gemini-helium-low`，未显式传 thinking。三次远端快照均为 `antigravity/gemini-helium`、`low`，工作区相同。各自只有一次 run_command，退出码均为 0。
+- Docker-04。d517a941 的同步派发已返回结果，但随后收到一次额外报告，聊天重复转述。见截图 36、37。早期快照会漏掉第二次转述，复核应取最终时间线。Docker-05 重载修订后，f513e96a → 4a8b5cb9 仅同步返回，未再收到异步报告。截图 41 和最终空闲时间线可交叉核对。
+- Docker-06。最终修订下 9f53d4e1 → 1581f449，派发 dsp_3571dfb7fcfb49e8。同步等待期间断开测试转发约 32 秒，原工具只返回已派发回执。logs/outage06.txt 可见 dispatched、host_offline、恢复到 done。原对话收到一条完成报告和一次结果转述。见截图 45。控制端曾调用 sleep 等待，未再次派发。独立模拟另覆盖返回值型和抛出型的连接故障，不能从现场报告推断具体底层错误类型。
+
+以相同依赖在 `git archive 9802e9a` 隔离目录复跑，类型检查通过，95 个文件、1013 个用例通过，日志为 logs/baseline-typecheck.txt、logs/baseline-vitest.txt。最终 `npm run typecheck`、`npm test`（95 个文件、1059 个用例）、`git diff --check` 通过。执行方式见第 3 节。结果存于 logs/qa-final-typecheck.txt、logs/qa-final-vitest.txt。logs/product-final.sha256 对应 `git diff -- server shared client package.json npm-shrinkwrap.json` 的输出。三套 verify.py 分别校验三节点、完整 Web 宿主、Docker 场景。Docker-01 是失败样本，Docker-04 是修前重复回报样本，脚本保留这两个断言。
+
+测试节点及转发已停止，16811–16813、16831、16832 已释放。容器映射 16767 的现有服务仍在运行，serverId 和进程号均未变。没有操作 Mac 日常 6767，没有更改全局配置。跨系统限定试用通过，物理异机推广仍需按验收汇总补测。
