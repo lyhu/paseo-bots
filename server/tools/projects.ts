@@ -2,7 +2,7 @@ import { z } from "zod";
 import { foldText, redactSecrets } from "../../shared/activity";
 import { isBotActive, isBotLocal, type Bot } from "../../shared/bot";
 import { LINK_ACTIONS, countedNames, isActiveDispatch, linkLabel, type Dispatch, type ProjectLink } from "../../shared/projects";
-import { bestGroup, byIdOrName, candidateRef, groupCandidates, readHostProjects, resolveHost, visibleWorkspaces, workspaceName } from "../remote/discovery";
+import { bestGroup, byIdOrName, candidateRef, findHostWorkspace, groupCandidates, readHostProjects, resolveHost, visibleWorkspaces, workspaceName } from "../remote/discovery";
 import { checkDispatch, describeDispatch, messageDispatch, resolveLink, startDispatch, stopDispatch, type DispatchTarget } from "../remote/dispatch";
 import { RemoteError } from "../remote/hosts";
 import { guardDefaults, type RemoteServices } from "../remote/index";
@@ -233,10 +233,14 @@ async function hostTarget(caller: ToolCaller, remote: RemoteServices, hostRef: s
   if (caller.bot.fleetAdmin !== true) throw new RemoteError("NOT_ALLOWED", "Only a fleet admin can start agents outside linked projects. Pass project instead.");
   const entry = resolveHost(await remote.hosts.list(), hostRef);
   if (!workspaceRef?.trim()) throw new RemoteError("INVALID", "Name the workspace (id or name) on that host.");
-  const workspace = await remote.hosts.use(entry.serverId, async (api) => {
-    return byIdOrName(await visibleWorkspaces(api), workspaceRef, (workspace) => [workspace.title, workspace.name, workspace.workspaceDirectory]);
+  const { workspace, known } = await remote.hosts.use(entry.serverId, async (api) => {
+    const all = await visibleWorkspaces(api);
+    return { workspace: findHostWorkspace(all, workspaceRef), known: all };
   });
-  if (!workspace) throw new RemoteError("NO_WORKSPACE", `No workspace "${workspaceRef}" on ${entry.label}.`);
+  if (!workspace) {
+    const listed = known.slice(0, 20).map((item) => `${workspaceName(item)} (${item.workspaceDirectory ?? "?"}, id ${item.id})`).join("; ");
+    throw new RemoteError("NO_WORKSPACE", `No workspace "${workspaceRef}" on ${entry.label}. Workspaces there: ${listed || "none"}${known.length > 20 ? "; …" : ""}.`);
+  }
   const name = workspace.title || workspace.name || workspace.id;
   const link = (await remote.links.forBot(caller.bot.id)).find((link) => link.serverId === entry.serverId && link.projectId === workspace.projectId) ?? null;
   return { link, serverId: entry.serverId, hostLabel: entry.label, projectName: link?.projectName ?? workspace.projectDisplayName ?? name, env: link?.env ?? "", workspace: { id: workspace.id, name }, maxConcurrent: link?.maxConcurrentAgents ?? 4 };
@@ -247,7 +251,7 @@ export const delegateTask = defineTool({
   description: "Start a coding agent in one of your linked project copies (on whatever host it lives) with a self-contained task. Returns at once with a dispatch id; the agent's report arrives in this chat when it finishes, needs approval, fails or is interrupted. Reuse the same request_key to retry safely after an unclear failure.",
   input: z.object({
     project: z.string().max(100).optional().describe("Link id or name@env (e.g. shop@prod). Optional when you have one link."),
-    workspace: z.string().max(200).optional().describe("Workspace id or name in that project; default is the project's main workspace."),
+    workspace: z.string().max(200).optional().describe("Workspace id or name in that project; default is the project's main workspace. With host: a workspace id, name, folder path, folder name or project name on that host."),
     host: z.string().max(100).optional().describe("Fleet admins only, with workspace: a host label or id, for work outside linked projects."),
     task: z.string().min(1).max(20_000).describe("What the agent should do, written so it can act without this chat."),
     title: z.string().max(80).optional(),

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { BOT_LABEL } from "../shared/bot";
 import { DispatchSchema, DISPATCH_LABEL, DISPATCHED_BY_LABEL, ORIGIN_LABEL, PURPOSE_LABEL, groupName, guessEnv, matchScore, projectGroup, type Dispatch, type ProjectCandidate } from "../shared/projects";
-import { bestGroup, groupCandidates, parseCandidateRef } from "../server/remote/discovery";
+import { bestGroup, findHostWorkspace, groupCandidates, parseCandidateRef } from "../server/remote/discovery";
 import { resolveLink, startDispatch, messageDispatch, stopDispatch } from "../server/remote/dispatch";
 import { RemoteError, classifyRemoteError } from "../server/remote/hosts";
 import { RemoteServices } from "../server/remote/index";
@@ -965,5 +965,36 @@ describe("acceptance review regressions", () => {
   it("names an unknown host as such instead of calling it offline", async () => {
     const { builder } = callers();
     await expect(tool("create_project").run({ host: "nowhere", path: "/exists/x" }, builder)).rejects.toThrow("NO_HOST");
+  });
+
+  it("finds a host workspace by folder or project name, preferring a project's main checkout", () => {
+    const ws = (id: string, name: string, dir: string, project: string, root: string) => ({ id, name, title: null, workspaceDirectory: dir, projectDisplayName: project, projectRootPath: root });
+    const list = [
+      ws("w1", "main", "/srv/billing", "billing", "/srv/billing"),
+      ws("w2", "main", "/srv/pay-svc/", "payments", "/srv/pay-svc"),
+      ws("w3", "fix-refund", "/wt/abc/fix-refund", "payments", "/srv/pay-svc"),
+      ws("w4", "main", "/a/ops", "ops", "/a/ops"),
+      ws("w5", "main", "/b/ops", "ops", "/b/ops"),
+    ];
+    expect(findHostWorkspace(list, "w3")?.id).toBe("w3");
+    expect(findHostWorkspace(list, "fix-refund")?.id).toBe("w3");
+    expect(findHostWorkspace(list, "/srv/billing")?.id).toBe("w1");
+    expect(findHostWorkspace(list, "Billing")?.id).toBe("w1");
+    expect(findHostWorkspace(list, "pay-svc")?.id).toBe("w2");
+    // The project name counts only the main checkout, so the worktree doesn't make it ambiguous.
+    expect(findHostWorkspace(list, "payments")?.id).toBe("w2");
+    expect(() => findHostWorkspace(list, "ops")).toThrow("AMBIGUOUS");
+    expect(() => findHostWorkspace(list, "main")).toThrow("AMBIGUOUS");
+    expect(findHostWorkspace(list, "nothing")).toBeUndefined();
+  });
+
+  it("lets the builder start an agent in a host workspace named by its folder, and lists workspaces when none matches", async () => {
+    const { builder, prod } = callers();
+    const reply = await tool("delegate_task").run({ host: prod.label, workspace: "billing", task: "pwd" }, builder);
+    expect(reply).toContain("Started an agent");
+    expect([...prod.agents.values()].some((agent) => agent.workspaceId === "w-srv-c-billing-main")).toBe(true);
+    const missing = tool("delegate_task").run({ host: prod.label, workspace: "payroll", task: "pwd" }, builder);
+    await expect(missing).rejects.toThrow("NO_WORKSPACE");
+    await expect(missing).rejects.toThrow("/opt/billing, id w-srv-c-billing-main");
   });
 });

@@ -23,7 +23,7 @@ function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> 
 }
 
 interface RawProject { projectId: string | null; projectKey?: string | null; projectDisplayName?: string | null; projectRootPath?: string | null }
-interface RawWorkspace { id: string; projectDisplayName?: string | null; projectId: string | null; name?: string | null; title?: string | null; workspaceDirectory?: string | null; branch?: string | null; background?: boolean; archivedAt?: string | null }
+interface RawWorkspace { id: string; projectDisplayName?: string | null; projectRootPath?: string | null; projectId: string | null; name?: string | null; title?: string | null; workspaceDirectory?: string | null; branch?: string | null; background?: boolean; archivedAt?: string | null }
 
 /** Read every page before deciding a name is unique or a workspace has disappeared. */
 export async function allEntries<T>(read: (page: { limit: number; cursor?: string }) => Promise<{
@@ -94,6 +94,20 @@ export function byIdOrName<T extends { id: string }>(items: readonly T[], ref: s
   const matches = items.filter((item) => names(item).some((name) => name && name.trim().toLowerCase() === key));
   if (matches.length > 1) throw new RemoteError("AMBIGUOUS", `"${ref}" matches multiple entries. Use an id: ${matches.map((item) => item.id).join(", ")}.`);
   return matches[0];
+}
+
+/**
+ * A workspace on a host, for work outside linked projects: by id, title, name or full folder first;
+ * then by folder name ("billing" for /srv/billing); then by project name, counting only a project's
+ * main checkout so its worktrees don't make the name ambiguous. Each step needs a unique match.
+ */
+export function findHostWorkspace<T extends Pick<RawWorkspace, "id" | "title" | "name" | "workspaceDirectory" | "projectDisplayName" | "projectRootPath">>(workspaces: readonly T[], ref: string): T | undefined {
+  const exact = byIdOrName(workspaces, ref, (workspace) => [workspace.title, workspace.name, workspace.workspaceDirectory]);
+  if (exact) return exact;
+  const byFolder = byIdOrName(workspaces, ref, (workspace) => [normalize(workspace.workspaceDirectory).split("/").pop()]);
+  if (byFolder) return byFolder;
+  const mainCheckouts = workspaces.filter((workspace) => !workspace.projectRootPath || !workspace.workspaceDirectory || normalize(workspace.workspaceDirectory) === normalize(workspace.projectRootPath));
+  return byIdOrName(mainCheckouts, ref, (workspace) => [workspace.projectDisplayName]);
 }
 
 export function resolveHost(entries: readonly HostEntry[], ref: string): HostEntry {
