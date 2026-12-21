@@ -22,6 +22,8 @@ export function foldText(text: string, max: number): string {
 /** Hides common credential formats before text is written to disk. */
 export function redactSecrets(text: string): string {
   return text
+    .replace(/(\b[a-z][\w+.-]*:\/\/)(?!git@)[^\s/@]+@/gi, "$1[redacted]@")
+    .replace(/\b((?:\w+_)?(?:token|secret|password|passwd|api[_-]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&#]+)/gi, "$1[redacted]")
     .replace(/\b(sk|ak|pk|rk)[-_][A-Za-z0-9_-]{16,}/g, "[redacted]")
     .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}/g, "[redacted]")
     .replace(/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[redacted]")

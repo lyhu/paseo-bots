@@ -44,26 +44,25 @@ export const projectsLinkRpc = defineRpc({
   output: z.object({ linked: z.array(ProjectLinkSchema), errors: z.array(z.string()) }),
 });
 
+const LinkPatch = z.object({
+  env: z.string().max(24).optional(),
+  purpose: z.string().max(1000).optional(),
+  notes: z.string().max(6000).optional(),
+  allow: z.array(z.enum(LINK_ACTIONS)).optional(),
+  maxConcurrentAgents: z.number().int().min(1).max(8).optional(),
+  provider: z.string().max(100).nullable().optional(),
+  model: z.string().max(200).nullable().optional(),
+});
+
 export const projectsUpdateRpc = defineRpc({
   name: "bots.projects.update",
-  input: z.object({
-    id: LinkId,
-    patch: z.object({
-      env: z.string().max(24).optional(),
-      purpose: z.string().max(1000).optional(),
-      notes: z.string().max(6000).optional(),
-      allow: z.array(z.enum(LINK_ACTIONS)).optional(),
-      maxConcurrentAgents: z.number().int().min(1).max(8).optional(),
-      provider: z.string().max(100).nullable().optional(),
-      model: z.string().max(200).nullable().optional(),
-    }),
-  }),
+  input: z.object({ id: LinkId, patch: LinkPatch, expected: LinkPatch }),
   output: ProjectLinkSchema,
 });
 
 export const projectsUnlinkRpc = defineRpc({
   name: "bots.projects.unlink",
-  input: z.object({ id: LinkId, force: z.boolean().optional() }),
+  input: z.object({ id: LinkId }),
   output: z.object({ ok: z.boolean() }),
 });
 

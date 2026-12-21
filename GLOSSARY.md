@@ -20,7 +20,7 @@
 - **Remote dispatch**：Bot 通过 `delegate_task` 在某个 project link 的 host 上启动的 agent，及其在本地账本里的一行记录（dispatch id、状态、报告）。与 task 体系的 **Dispatch / Attempt** 不同，跨上下文时说 remote dispatch。
 - **RemoteWatcher**（`server/remote/watcher.ts`）：跟踪 remote dispatch 的后台对账器，状态变化时把 `[Remote agent report …]` 投递回发起的 bot chat。
 - **Activity observer**（`server/remote/observer.ts`）：巡检已关联 project，把人在 host 上的直接操作（新 workspace、非 bot 启动的 agent）记为 `direct` 活动，写入 bot 的项目记忆。
-- **Project memory**：`memory/projects.md` 与系统提示词的 Projects 段，由 links、notes 与活动生成。
+- **Project memory**：`memory/projects.md` （冲突时使用 `memory/projects.generated.md`）与系统提示词的 Projects 段，由 links、notes 与活动生成。只读生成文件通过内容校验识别。
 - **Fleet admin**：Bot 上的本地授权（`fleetAdmin`），可查看全部 host、在任意 host 建 project / workspace、替其他 Bot 管理 link；导入时剥离。
 - **Bot Builder**：内置模板 `builder`，默认 fleet admin，用 `propose_changes` 创建负责人 Bot 并关联项目。
 - **Library**：共享的 skills 与 MCP server 定义；每个 Bot 选择启用哪些。

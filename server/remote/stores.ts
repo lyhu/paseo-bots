@@ -11,9 +11,11 @@ import { DocumentStore, readJsonDocument, writeJsonDocument } from "../document-
 // longer parse are skipped rather than failing the whole file.
 
 const LIMIT = 8 * 1024 * 1024;
+// Existing ledgers were only capped by row count. Allow headroom to compact
+// them on the next write, and for rows that must still be reconciled/delivered.
+const LEDGER_LIMIT = 64 * 1024 * 1024;
 const MAX_DISPATCHES = 2_000;
 const MAX_ACTIVITY = 1_500;
-const MAX_SEEN_AGENTS = 4_000;
 
 export function projectsDataPath(...parts: string[]): string {
   return join(pluginDataPath(), "projects", ...parts);
@@ -42,7 +44,7 @@ export class LinkStore {
   constructor(private readonly path = projectsDataPath("links.json"), onChange?: () => void) {
     this.store = new DocumentStore(
       () => readJsonDocument(this.path, LIMIT, () => ({ links: [] }), (value) => ({ links: rows(ProjectLinkSchema, value, "links") })),
-      (state) => writeJsonDocument(this.path, { version: 1, links: state.links }),
+      (state) => writeJsonDocument(this.path, { version: 1, links: state.links }, LIMIT),
       onChange,
     );
   }
@@ -64,11 +66,17 @@ export class LinkStore {
   }
 
   /** Adds or refreshes the link of a bot to one project copy; the same copy is never linked twice. */
-  upsert(input: Omit<ProjectLink, "id" | "createdAt" | "updatedAt"> & { id?: string }, now = new Date().toISOString()): Promise<{ link: ProjectLink; created: boolean }> {
+  upsert(input: Omit<ProjectLink, "id" | "createdAt" | "updatedAt"> & { id?: string; updatedAt?: string }, now = new Date().toISOString(), canGrant = false): Promise<{ link: ProjectLink; created: boolean }> {
     return this.change((links) => {
       const index = links.findIndex((link) => link.id === input.id || (link.botId === input.botId && link.serverId === input.serverId && link.projectId === input.projectId));
       if (index >= 0) {
         const previous = links[index]!;
+        if (input.updatedAt && previous.updatedAt !== input.updatedAt) {
+          throw new Error("This project link changed. Read the latest link before trying again.");
+        }
+        if (!canGrant && input.allow.some((action) => !previous.allow.includes(action))) {
+          throw new Error("Only a fleet admin or the user can increase an existing project's permissions.");
+        }
         const link = ProjectLinkSchema.parse({ ...previous, ...input, id: previous.id, createdAt: previous.createdAt, updatedAt: now });
         links[index] = link;
         return { link, created: false };
@@ -90,13 +98,12 @@ export class LinkStore {
     });
   }
 
-  /** Drops the links of bots that no longer exist; returns how many were removed. */
-  pruneBots(liveBotIds: ReadonlySet<string>): Promise<number> {
+  /** Return exactly the link ids removed in this transaction for observer cleanup. */
+  pruneBots(liveBotIds: ReadonlySet<string>): Promise<string[]> {
     return this.change((links) => {
-      const before = links.length;
-      const kept = links.filter((link) => liveBotIds.has(link.botId));
-      links.splice(0, links.length, ...kept);
-      return before - kept.length;
+      const removed = links.filter((link) => !liveBotIds.has(link.botId)).map((link) => link.id);
+      links.splice(0, links.length, ...links.filter((link) => liveBotIds.has(link.botId)));
+      return removed;
     });
   }
 
@@ -118,7 +125,7 @@ export class DispatchStore {
 
   constructor(private readonly path = projectsDataPath("dispatches.json"), onChange?: () => void) {
     this.store = new DocumentStore(
-      () => readJsonDocument(this.path, LIMIT, () => ({ dispatches: [] }), (value) => ({ dispatches: rows(DispatchSchema, value, "dispatches") })),
+      () => readJsonDocument(this.path, LEDGER_LIMIT, () => ({ dispatches: [] }), (value) => ({ dispatches: rows(DispatchSchema, value, "dispatches") })),
       (state) => writeJsonDocument(this.path, { version: 1, dispatches: trimDispatches(state.dispatches) }),
       onChange,
     );
@@ -150,22 +157,31 @@ export class DispatchStore {
   }
 }
 
-/** Keeps active rows; drops the oldest settled ones past the cap, and settled rows older than 30 days. */
+/** Never evict a running job or an undelivered report to make room for history. */
 export function trimDispatches(list: Dispatch[], now = Date.now()): Dispatch[] {
   const month = 30 * 24 * 3_600_000;
-  const kept = list.filter((row) => isActiveDispatch(row.state) || now - Date.parse(row.updatedAt) < month);
-  if (kept.length <= MAX_DISPATCHES) return kept;
-  const settled = kept.filter((row) => !isActiveDispatch(row.state)).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-  const drop = new Set(settled.slice(0, kept.length - MAX_DISPATCHES).map((row) => row.id));
-  return kept.filter((row) => !drop.has(row.id));
+  const required = (row: Dispatch) => isActiveDispatch(row.state) || row.notices.some((notice) => !notice.sent && !notice.orphaned);
+  const kept = list.filter((row) => required(row) || now - Date.parse(row.updatedAt) < month);
+  let bytes = Buffer.byteLength(JSON.stringify({ version: 1, dispatches: kept }, null, 2));
+  if (kept.length <= MAX_DISPATCHES && bytes <= LIMIT) return kept;
+  const settled = kept.filter((row) => !required(row)).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+  const drop = new Set<Dispatch>();
+  for (const row of settled) {
+    if (bytes <= LIMIT && kept.length - drop.size <= MAX_DISPATCHES) break;
+    // The actual saving includes additional indentation and separators.
+    bytes -= Buffer.byteLength(JSON.stringify(row, null, 2));
+    drop.add(row);
+  }
+  if (bytes > LEDGER_LIMIT) throw new Error("Too many active jobs or undelivered reports. The original ledger was preserved.");
+  return kept.filter((row) => !drop.has(row));
 }
 
 // ---------------------------------------------------------------- activity + observer state
 
 export interface ActivityDocument {
   activity: Activity[];
-  /** Agents and workspaces the observer has seen, per host, so a restart doesn't report them again. */
-  seen: Record<string, { agents: Record<string, string>; workspaces: string[] }>;
+  /** Per link. Older documents only stored the agent status. */
+  seen: Record<string, { agents: Record<string, string>; workspaces: string[]; messages?: Record<string, string> }>;
 }
 
 export class ActivityStore {
@@ -174,7 +190,7 @@ export class ActivityStore {
   constructor(private readonly path = projectsDataPath("activity.json"), onChange?: () => void) {
     this.store = new DocumentStore(
       () => readJsonDocument(this.path, LIMIT, () => ({ activity: [], seen: {} }), (value) => ({ activity: rows(ActivitySchema, value, "activity"), seen: seenOf(value) })),
-      (state) => writeJsonDocument(this.path, { version: 1, activity: state.activity.slice(-MAX_ACTIVITY), seen: trimSeen(state.seen) }),
+      (state) => writeJsonDocument(this.path, { version: 1, activity: state.activity.slice(-MAX_ACTIVITY), seen: state.seen }, LIMIT),
       onChange,
     );
   }
@@ -205,22 +221,15 @@ function seenOf(value: unknown): ActivityDocument["seen"] {
   const raw = (value as { seen?: unknown } | null)?.seen;
   if (!raw || typeof raw !== "object") return {};
   const out: ActivityDocument["seen"] = {};
-  for (const [serverId, entry] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [linkId, entry] of Object.entries(raw as Record<string, unknown>)) {
     const agents = (entry as { agents?: unknown })?.agents;
     const workspaces = (entry as { workspaces?: unknown })?.workspaces;
-    out[serverId] = {
+    const messages = (entry as { messages?: unknown })?.messages;
+    out[linkId] = {
+      messages: messages && typeof messages === "object" ? Object.fromEntries(Object.entries(messages).filter(([, at]) => typeof at === "string")) : {},
       agents: agents && typeof agents === "object" ? Object.fromEntries(Object.entries(agents as Record<string, unknown>).filter(([, status]) => typeof status === "string")) as Record<string, string> : {},
       workspaces: Array.isArray(workspaces) ? workspaces.filter((id): id is string => typeof id === "string") : [],
     };
-  }
-  return out;
-}
-
-function trimSeen(seen: ActivityDocument["seen"]): ActivityDocument["seen"] {
-  const out: ActivityDocument["seen"] = {};
-  for (const [serverId, entry] of Object.entries(seen)) {
-    const agents = Object.entries(entry.agents);
-    out[serverId] = { agents: Object.fromEntries(agents.slice(-MAX_SEEN_AGENTS)), workspaces: entry.workspaces.slice(-1000) };
   }
   return out;
 }

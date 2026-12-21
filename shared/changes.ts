@@ -73,7 +73,7 @@ const AppInput = z.object({
 const BotFields = {
   title: z.string().max(200).optional().describe("One line: what the bot does."),
   description: z.string().max(4000).optional().describe("Who the bot is; shown in the bot list and given to its agent."),
-  instructions: z.string().max(24_000).optional().describe("Standing instructions (its Soul). Replaces the current ones."),
+  instructions: z.string().max(24_000).optional().describe("Standing instructions (its Soul). Adds to the role rules when creating a builder, project-lead, fleet-ops or cluster-ops bot. Otherwise replaces the current instructions."),
   provider: z.string().min(1).max(60).optional().describe("Agent provider id from get_setup, like claude or codex."),
   model: z.string().max(200).nullable().optional().describe("Model id from get_setup; null for the provider's default."),
   mode: z.string().max(100).nullable().optional().describe("Approval mode id from get_setup; null for the provider's default."),
@@ -90,7 +90,7 @@ const ROLE_IDS = BOT_TEMPLATES.map((template) => template.id) as [string, ...str
 const CreateBot = z.object({
   type: z.literal("create_bot"),
   name: z.string().min(1).max(100),
-  role: z.enum(ROLE_IDS).optional().describe(`Start from a role (${BOT_TEMPLATES.map((template) => `${template.id}: ${template.title}`).join(", ")}); the other fields override it.`),
+  role: z.enum(ROLE_IDS).optional().describe(`Start from a role (${BOT_TEMPLATES.map((template) => `${template.id}: ${template.title}`).join(", ")}).`),
   ...BotFields,
   skills: Ids("Library skill ids to turn on.").optional(),
   mcp_servers: Ids("Library MCP servers to turn on, by name.").optional(),
@@ -479,6 +479,9 @@ function applyChange(values: BotSettingsValues, change: Change, context: ApplyCo
         createdAt: context.now,
       };
       bot = withFields(bot, change, context);
+      if (template && ["builder", "project-lead", "fleet-ops", "cluster-ops"].includes(template.id) && change.instructions !== undefined) {
+        bot.soul = [template.soul, bot.soul].filter(Boolean).join("\n\n");
+      }
       bot = withLibraryItems(bot, library, "skill", change.skills);
       bot = withLibraryItems(bot, library, "mcp", change.mcp_servers);
       bot = withApps(bot, change.apps, [], context);
@@ -649,6 +652,11 @@ function agentText(fields: BotFieldValues): string[] {
   return parts;
 }
 
+function proposedPermissions(change: z.infer<typeof CreateBot> | z.infer<typeof UpdateBot>) {
+  const template = change.type === "create_bot" ? BOT_TEMPLATES.find((entry) => entry.id === change.role) : undefined;
+  return { fleet_admin: change.fleet_admin ?? template?.fleetAdmin, contact_bots: change.contact_bots ?? template?.contactBots };
+}
+
 function fieldsText(fields: BotFieldValues): string[] {
   const parts: string[] = [];
   if (fields.title !== undefined) parts.push(`title "${oneLine(fields.title)}"`);
@@ -677,7 +685,7 @@ export function describeChange(change: Change): string {
     case "create_bot": {
       const parts = [
         ...(change.role ? [`starts as ${BOT_TEMPLATES.find((template) => template.id === change.role)?.title ?? change.role}`] : []),
-        ...fieldsText(change),
+        ...fieldsText({ ...change, ...proposedPermissions(change) }),
         ...(change.skills?.length ? [`skills ${list(change.skills)}`] : []),
         ...(change.mcp_servers?.length ? [`MCP servers ${list(change.mcp_servers)}`] : []),
         ...(change.apps?.length ? [`apps ${list(change.apps.map(appText))}`] : []),
@@ -765,7 +773,11 @@ export function changeWarnings(changes: readonly Change[]): string[] {
   for (const change of changes) {
     const who = change.type === "create_bot" ? change.name : "bot" in change ? change.bot : "";
     if ((change.type === "create_bot" || change.type === "update_bot") && change.mode) warnings.push(`${who} runs in approval mode "${change.mode}".`);
-    if ((change.type === "create_bot" || change.type === "update_bot") && change.contact_bots === "allow") warnings.push(`${who} may ask other bots without asking you.`);
+    if (change.type === "create_bot" || change.type === "update_bot") {
+      const permissions = proposedPermissions(change);
+      if (permissions.fleet_admin) warnings.push(`${who} becomes a fleet admin and may create projects and workspaces on every host and manage links for other bots.`);
+      if (permissions.contact_bots === "allow") warnings.push(`${who} may ask other bots without asking you.`);
+    }
     if (change.type === "update_bot" && change.allow_tools?.length) warnings.push(`${who} may use ${list(change.allow_tools)} without asking you.`);
     const apps = change.type === "create_bot" ? change.apps : change.type === "update_bot" ? change.add_apps : undefined;
     if (apps?.length) warnings.push(`${who} may use ${list(apps.map((entry) => entry.app))} with your connected accounts.`);

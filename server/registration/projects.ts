@@ -1,5 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { isDeepStrictEqual } from "node:util";
 import { isBotLocal } from "../../shared/bot";
+import { isActiveDispatch } from "../../shared/projects";
 import { projectsDiscoverRpc, projectsLinkRpc, projectsListRpc, projectsUnlinkRpc, projectsUpdateRpc, projectsVerifyRpc } from "../../shared/rpc";
 import type { BotsHost } from "../host";
 import { candidateRef, groupCandidates } from "../remote/discovery";
@@ -22,7 +24,11 @@ export function registerProjects(server: PluginServerContext, { host, attach }: 
     attach(context);
     const remote = host.requireRemote();
     const [links, dispatches, activity] = await Promise.all([remote.links.forBot(botId), remote.dispatches.all(), remote.activity.forBot(botId, 60)]);
-    return { links, dispatches: dispatches.filter((row) => row.botId === botId).slice(-50).map((row) => ({ ...row, notices: row.notices.slice(-3) })), activity: activity.reverse() };
+    const rows = dispatches.filter((row) => row.botId === botId).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    const visible = rows
+      .filter((row, index) => index >= rows.length - 50 || isActiveDispatch(row.state) || row.notices.some((notice) => notice.orphaned))
+      .map((row) => ({ ...row, notices: row.notices.filter((notice, index) => notice.orphaned || index >= row.notices.length - 3) }));
+    return { links, dispatches: visible, activity: activity.reverse() };
   });
 
   server.handle(projectsDiscoverRpc, async ({ query }, context) => {
@@ -42,30 +48,33 @@ export function registerProjects(server: PluginServerContext, { host, attach }: 
     return { linked: result.linked, errors: result.errors };
   });
 
-  server.handle(projectsUpdateRpc, async ({ id, patch }, context) => {
+  server.handle(projectsUpdateRpc, async ({ id, patch, expected }, context) => {
     attach(context);
     const remote = host.requireRemote();
-    const updated = await remote.links.update(id, (current) => ({
-      ...(patch.env !== undefined ? { env: patch.env.trim() } : {}),
-      ...(patch.purpose !== undefined ? { purpose: patch.purpose } : {}),
-      ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
-      ...(patch.allow !== undefined ? { allow: patch.allow } : {}),
-      ...(patch.maxConcurrentAgents !== undefined ? { maxConcurrentAgents: patch.maxConcurrentAgents } : {}),
-      ...(patch.provider !== undefined || patch.model !== undefined
-        ? { defaults: { ...current.defaults, ...(patch.provider !== undefined ? { provider: patch.provider || null } : {}), ...(patch.model !== undefined ? { model: patch.model || null } : {}) } }
-        : {}),
-    }));
+    const updated = await remote.links.update(id, (current) => {
+      // Observation changes updatedAt and workspace data even while the edited fields stay the same.
+      const values = { ...current, ...current.defaults };
+      for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
+        if (!isDeepStrictEqual(values[key], expected[key])) throw new Error(`Project ${key} changed. Reopen the project to review the latest values before saving.`);
+      }
+      const { provider, model, ...fields } = patch;
+      if (fields.env !== undefined) fields.env = fields.env.trim();
+      const defaults = { ...current.defaults };
+      if (provider !== undefined) defaults.provider = provider || null;
+      if (model !== undefined) defaults.model = model || null;
+      return { ...fields, defaults };
+    });
     if (!updated) throw new Error("That project link no longer exists.");
     remote.touch(updated.botId);
     return updated;
   });
 
-  server.handle(projectsUnlinkRpc, async ({ id, force }, context) => {
+  server.handle(projectsUnlinkRpc, async ({ id }, context) => {
     attach(context);
     const remote = host.requireRemote();
     const link = await remote.links.get(id);
     if (!link) return { ok: true };
-    await remote.unlink(await localBot(link.botId), id, force === true);
+    await remote.unlink(await localBot(link.botId), id);
     remote.touch(link.botId);
     return { ok: true };
   });

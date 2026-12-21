@@ -1,10 +1,10 @@
 import type { Bot } from "../../shared/bot";
 import { defaultModelId } from "../../shared/bot";
-import { foldText } from "../../shared/activity";
+import { foldText, redactSecrets } from "../../shared/activity";
 import { DISPATCHED_BY_LABEL, DISPATCH_LABEL, DISPATCH_METADATA, LINK_LABEL, ORIGIN_LABEL, PURPOSE_LABEL, isActiveDispatch, linkLabel, type Dispatch, type ProjectLink } from "../../shared/projects";
 import { newUuid } from "../../shared/uuid";
 import type { PaseoApi } from "../paseo";
-import { workspaceName } from "./discovery";
+import { byIdOrName, visibleWorkspaces, workspaceName } from "./discovery";
 import { RemoteError, classifyRemoteError } from "./hosts";
 import type { RemoteServices } from "./index";
 import { dispatchIdentity, sha, type AgentView } from "./states";
@@ -31,11 +31,8 @@ export function resolveLink(links: readonly ProjectLink[], ref: string | undefin
     if (links.length === 1) return links[0]!;
     throw new RemoteError("AMBIGUOUS", `Say which project copy: ${links.map((link) => linkLabel(link)).join(", ")}.`);
   }
-  const exact = links.find((link) => link.id.toLowerCase() === wanted || linkLabel(link).toLowerCase() === wanted || `${link.projectName}@${link.hostLabel}`.toLowerCase() === wanted);
-  if (exact) return exact;
-  const matches = links.filter((link) => [link.env, link.hostLabel, link.projectName, link.serverId].some((value) => value && value.toLowerCase() === wanted));
-  if (matches.length === 1) return matches[0]!;
-  if (matches.length > 1) throw new RemoteError("AMBIGUOUS", `"${ref}" matches ${matches.map((link) => `${linkLabel(link)} (${link.id})`).join(", ")}. Use one of those.`);
+  const match = byIdOrName(links, wanted, (link) => [linkLabel(link), `${link.projectName}@${link.hostLabel}`, link.env, link.hostLabel, link.projectName, link.serverId]);
+  if (match) return match;
   throw new RemoteError("NOT_LINKED", `No linked project copy "${ref}". Yours: ${links.map((link) => `${linkLabel(link)} (${link.id})`).join(", ")}.`);
 }
 
@@ -43,19 +40,26 @@ interface ResolvedWorkspace { id: string; name: string }
 
 /** The workspace to run in: the named one, the link's default, the project root's, or a new one at the root. */
 export async function resolveWorkspace(api: PaseoApi, link: ProjectLink, ref: string | undefined, allowCreate: boolean): Promise<ResolvedWorkspace> {
-  const { entries } = await api.workspaces.list({ filter: { projectId: link.projectId, includeBackground: false } });
-  const live = (entries as unknown as { id: string; projectId: string | null; title?: string | null; name?: string | null; workspaceDirectory?: string | null; archivedAt?: string | null }[]).filter((workspace) => workspace.projectId === link.projectId && !workspace.archivedAt);
+  const live = await visibleWorkspaces(api, link.projectId);
   const named = (workspace: (typeof live)[number]) => ({ id: workspace.id, name: workspaceName(workspace) });
   if (ref?.trim()) {
-    const key = ref.trim().toLowerCase();
-    const found = live.find((workspace) => workspace.id === ref.trim()) ?? live.find((workspace) => workspaceName(workspace).toLowerCase() === key || (workspace.name ?? "").toLowerCase() === key);
+    const found = byIdOrName(live, ref, (workspace) => [workspaceName(workspace), workspace.name]);
     if (!found) throw new RemoteError("NO_WORKSPACE", `No workspace "${ref}" in ${linkLabel(link)}. Its workspaces: ${live.map((workspace) => workspaceName(workspace)).join(", ") || "none"}.`);
     return named(found);
   }
-  const preferred = live.find((workspace) => workspace.id === link.defaultWorkspaceId)
-    ?? live.find((workspace) => (workspace.workspaceDirectory ?? "").replace(/\/+$/, "") === (link.rootPath ?? "").replace(/\/+$/, ""))
-    ?? live[0];
-  if (preferred) return named(preferred);
+  if (link.defaultWorkspaceId) {
+    const preferred = live.find((workspace) => workspace.id === link.defaultWorkspaceId);
+    if (!preferred) throw new RemoteError("NO_WORKSPACE", "The default workspace is unavailable. Specify a workspace id.");
+    return named(preferred);
+  }
+  const roots = live.filter((workspace) => link.rootPath && workspace.workspaceDirectory?.replace(/\/+$/, "") === link.rootPath.replace(/\/+$/, ""));
+  const choices = roots.length ? roots : live;
+  if (choices.length === 1) return named(choices[0]!);
+  if (choices.length > 1) {
+    const main = byIdOrName(choices, "main", (workspace) => [workspaceName(workspace)]);
+    if (main) return named(main);
+    throw new RemoteError("AMBIGUOUS", `Specify a workspace id: ${choices.map((workspace) => workspace.id).join(", ")}.`);
+  }
   if (!allowCreate || !link.rootPath) throw new RemoteError("NO_WORKSPACE", `${linkLabel(link)} has no open workspace.`);
   const handle = await api.workspaces.open(link.rootPath);
   return { id: handle.id, name: handle.name ?? link.projectName ?? "main" };
@@ -68,7 +72,7 @@ export async function resolveProvider(api: PaseoApi, wanted: { provider?: string
   if (!snapshot.entries.some((entry) => ((entry as { models?: unknown[] }).models?.length ?? 0) > 0)) snapshot = await api.providers.waitForReady({ timeoutMs: 15_000 }).catch(() => snapshot);
   const entries = snapshot.entries as unknown as { provider: string; enabled?: boolean; status?: string; models?: { id: string; isDefault?: boolean; isSelectable?: boolean }[] }[];
   const usable = entries.filter((entry) => entry.enabled !== false && (entry.models?.length ?? 0) > 0);
-  const order = [wanted.provider, link?.defaults.provider, bot.provider].filter((value): value is string => Boolean(value));
+  const order = wanted.provider ? [wanted.provider] : [link?.defaults.provider, bot.provider].filter((value): value is string => Boolean(value));
   let note: string | null = null;
   let chosen = order.map((name) => usable.find((entry) => entry.provider === name)).find(Boolean);
   if (!chosen) {
@@ -86,6 +90,9 @@ export async function resolveProvider(api: PaseoApi, wanted: { provider?: string
 }
 
 export function workerPrompt(input: { botName: string; hostLabel: string; where: string; task: string; purpose?: "task" | "bootstrap" }): string {
+  if (input.purpose === "bootstrap") {
+    return `[Setup request from ${input.botName}, a Paseo bot on host ${input.hostLabel}. The current workspace is only a launch point. Leave its files untouched. Only prepare the requested absolute destination and report success or failure.]\n\n${input.task.trim()}`;
+  }
   return `[Task from ${input.botName}, a Paseo bot on host ${input.hostLabel}, not from a human. Work only in ${input.where}. When you finish, end with a short summary of what you did and the result. If you need a decision, end your turn with the question stated clearly; the bot will answer here.]\n\n${input.task.trim()}`;
 }
 
@@ -124,16 +131,17 @@ export async function startDispatch(services: RemoteServices, requester: Request
   const { hosts, dispatches } = services;
   const self = await hosts.selfInfo();
   const prepared = await hosts.use(target.serverId, async (api) => {
+    const provider = await resolveProvider(api, { provider: input.provider ?? null, model: input.model ?? null }, target.link, requester.bot);
     // Opening the project root workspace when none is open is part of dispatching, not "manage".
     const workspace = target.workspace ?? (target.link ? await resolveWorkspace(api, target.link, input.workspace, true) : { id: target.workspaceId!, name: "" });
-    const provider = await resolveProvider(api, { provider: input.provider ?? null, model: input.model ?? null }, target.link, requester.bot);
     return { workspace, provider };
   });
   const requestKey = input.requestKey?.trim() || `auto:${newUuid()}`;
   const targetKey = target.link?.id ?? `${target.serverId}/${prepared.workspace.id}`;
   const { id, idempotencyKey } = dispatchIdentity({ botId: requester.bot.id, chatId: requester.chatId, target: targetKey, requestKey });
   const digest = sha([input.task, prepared.workspace.id, input.title ?? ""].join("\0"));
-  const title = foldText(input.title?.trim() || input.task, 80);
+  const task = redactSecrets(input.task);
+  const title = foldText(redactSecrets(input.title?.trim() || task), 80);
   const now = new Date().toISOString();
 
   // Claim the identity and a concurrency slot in one write.
@@ -148,18 +156,19 @@ export async function startDispatch(services: RemoteServices, requester: Request
     const row: Dispatch = {
       id, idempotencyKey, digest, botId: requester.bot.id, chatId: requester.chatId, linkId: target.link?.id ?? null,
       serverId: target.serverId, hostLabel: target.hostLabel, workspaceId: prepared.workspace.id, workspaceName: prepared.workspace.name,
-      projectName: target.projectName, env: target.env, agentId: null, title, task: foldText(input.task, 2000), purpose: target.purpose ?? "task",
+      projectName: target.projectName, env: target.env, agentId: null, title, task: foldText(task, 2000), purpose: target.purpose ?? "task",
       state: "pending", stateReason: null, turns: 0, lastReply: null, pendingPermission: null, misses: 0, offlineSince: null, offlineNotified: false,
       provider: `${prepared.provider.provider}/${prepared.provider.model}`, notices: [], createdAt: now, updatedAt: now,
     };
     rows.push(row);
     return { kind: "new", row };
   });
-  if (claim.kind === "existing" && !["pending", "unknown"].includes(claim.row.state)) return { row: claim.row, reused: true, note: null };
+  if (claim.kind === "existing" && (claim.row.state !== "unknown" || target.purpose === "bootstrap")) return { row: claim.row, reused: true, note: null };
 
   const where = `${target.projectName || "the project"}${target.env ? ` (${target.env})` : ""}, workspace ${prepared.workspace.name || prepared.workspace.id}`;
+  let handle;
   try {
-    const handle = await hosts.use(target.serverId, (api) => api.workspaces.ref(prepared.workspace.id).agents.create({
+    handle = await hosts.use(target.serverId, (api) => api.workspaces.ref(prepared.workspace.id).agents.create({
       idempotencyKey,
       config: { provider: `${prepared.provider.provider}/${prepared.provider.model}`, ...(target.link?.defaults.modeId ? { modeId: target.link.defaults.modeId } : {}) },
       prompt: workerPrompt({ botName: requester.bot.name, hostLabel: self.label, where, task: input.task, purpose: target.purpose }),
@@ -169,28 +178,33 @@ export async function startDispatch(services: RemoteServices, requester: Request
       parent: { serverId: self.serverId, agentId: requester.chatId },
       background: false,
     }), { checkOnline: false });
-    const row = await dispatches.patch(id, (current) => ({ ...current, agentId: handle.id, state: current.state === "pending" || current.state === "unknown" ? "dispatched" : current.state, stateReason: null }));
-    await services.record([{ botId: requester.bot.id, linkId: target.link?.id ?? null, serverId: target.serverId, hostLabel: target.hostLabel, projectName: target.projectName, env: target.env, kind: "dispatch_started", workspaceId: prepared.workspace.id, workspaceName: prepared.workspace.name || null, agentId: handle.id, source: "bot", title: `dispatched "${title}"`, summary: foldText(input.task, 300), at: now }]).catch(() => undefined);
-    services.watcher.track(id);
-    return { row: row ?? claim.row, reused: claim.kind === "existing", note: prepared.provider.note };
   } catch (error) {
     const kind = classifyRemoteError(error);
     if (kind === "key_conflict") throw new RemoteError("REQUEST_KEY_CONFLICT", "The host already has this request with different content. Use a new request_key.");
     if (["outcome_unknown", "transport", "host_offline", "local_disconnected"].includes(kind)) {
-      const row = await dispatches.patch(id, (current) => ({ ...current, state: "unknown", stateReason: error instanceof Error ? error.message : String(error) }));
+      const row = await dispatches.patch(id, (current) => ({ ...current, state: "unknown", stateReason: redactSecrets(error instanceof Error ? error.message : String(error)) }));
       return { row: row ?? claim.row, reused: false, note: "OUTCOME_UNKNOWN" };
     }
     // The host refused it (bad provider, missing workspace...): nothing was started.
-    await dispatches.patch(id, (current) => ({ ...current, state: "failed", stateReason: error instanceof Error ? error.message : String(error) }));
+    await dispatches.patch(id, (current) => ({ ...current, state: "failed", stateReason: redactSecrets(error instanceof Error ? error.message : String(error)) }));
     throw error;
   }
+  const row = await dispatches.patch(id, (current) => ({ ...current, agentId: handle.id, state: current.state === "pending" || current.state === "unknown" ? "dispatched" : current.state, stateReason: null })).catch(() => null);
+  // The host accepted the request. Keep the original claim active so the watcher can recover the id by label.
+  if (!row) return { row: { ...claim.row, state: "dispatched", agentId: handle.id }, reused: false, note: "AGENT_ID_UNSAVED" };
+  if (target.purpose !== "bootstrap") await services.record([{ botId: requester.bot.id, linkId: target.link?.id ?? null, serverId: target.serverId, hostLabel: target.hostLabel, projectName: target.projectName, env: target.env, kind: "dispatch_started", workspaceId: prepared.workspace.id, workspaceName: prepared.workspace.name || null, agentId: handle.id, source: "bot", title: `dispatched "${title}"`, summary: foldText(task, 300), at: now }]).catch(() => undefined);
+  services.watcher.track(id);
+  return { row, reused: claim.kind === "existing", note: prepared.provider.note };
 }
 
 /** A dispatch of this bot by dispatch id or remote agent id. */
 export async function myDispatch(services: RemoteServices, bot: Bot, ref: string): Promise<Dispatch> {
   const key = ref.trim();
   const rows = await services.dispatches.all();
-  const row = rows.find((candidate) => candidate.id === key) ?? rows.find((candidate) => candidate.agentId === key);
+  const matches = rows.filter((candidate) => candidate.agentId === key);
+  const exact = rows.find((candidate) => candidate.id === key);
+  if (!exact && matches.length > 1) throw new RemoteError("AMBIGUOUS", "More than one dispatch has this remote agent id. Use a dispatch id.");
+  const row = exact ?? matches[0];
   if (!row) throw new RemoteError("NOT_FOUND", `There's no dispatch "${ref}". list_my_agents shows yours.`);
   if (row.botId !== bot.id) throw new RemoteError("NOT_MINE", "That agent was started by another bot. Don't retry.");
   return row;
@@ -203,7 +217,10 @@ export async function messageDispatch(services: RemoteServices, bot: Bot, ref: s
   if (!row.agentId) throw new RemoteError("OUTCOME_UNKNOWN", "That dispatch isn't confirmed on its host yet. Wait for its report.");
   if (row.linkId) {
     const link = await services.links.get(row.linkId);
-    if (link && !link.allow.includes("dispatch")) throw new RemoteError("NOT_ALLOWED", `${linkLabel(link)} doesn't allow starting or steering agents.`);
+    if (!link || link.botId !== bot.id || link.serverId !== row.serverId) throw new RemoteError("NOT_ALLOWED", "The original project link is no longer available.");
+    if (!link.allow.includes("dispatch")) throw new RemoteError("NOT_ALLOWED", `${linkLabel(link)} doesn't allow starting or steering agents.`);
+  } else if (!bot.fleetAdmin) {
+    throw new RemoteError("NOT_ALLOWED", "Steering agents outside linked projects requires fleet admin access.");
   }
   const agentId = row.agentId;
   const messageId = `${row.id}:msg:${sha(requestKey?.trim() || newUuid()).slice(0, 16)}`;
@@ -230,9 +247,9 @@ export async function messageDispatch(services: RemoteServices, bot: Bot, ref: s
 }
 
 /** Reads the agent now and folds it into the ledger; with `wait`, up to 50 s for its turn to finish. */
-export async function checkDispatch(services: RemoteServices, bot: Bot, ref: string, wait: boolean): Promise<{ row: Dispatch; reply: string | null; stale: boolean }> {
+export async function checkDispatch(services: RemoteServices, bot: Bot, ref: string, wait: boolean, chatId?: string): Promise<{ row: Dispatch; reply: string | null; stale: boolean }> {
   let row = await myDispatch(services, bot, ref);
-  if (!row.agentId) return { row, reply: row.lastReply, stale: true };
+  if (!row.agentId) return { row, reply: row.lastReply, stale: false };
   const agentId = row.agentId;
   try {
     const result = await services.hosts.use(row.serverId, async (api) => {
@@ -248,10 +265,11 @@ export async function checkDispatch(services: RemoteServices, bot: Bot, ref: str
       const reply = await lastReply(api, agentId).catch(() => null);
       return { kind: "snapshot" as const, agent: snapshot, reply };
     });
-    // The tool shows the reply itself, so a report for the same turn is marked delivered.
-    const applied = await services.watcher.apply(row.id, result, { inline: true });
+    // An inline result only replaces a report to the same chat.
+    const applied = await services.watcher.apply(row.id, result, { inline: chatId === row.chatId });
     row = applied ?? row;
-    return { row, reply: "reply" in result ? result.reply ?? row.lastReply : row.lastReply, stale: false };
+    const reply = "reply" in result ? result.reply ?? row.lastReply : row.lastReply;
+    return { row, reply: reply && redactSecrets(reply), stale: false };
   } catch (error) {
     if (classifyRemoteError(error) !== "host_offline" && !(error instanceof RemoteError)) throw error;
     return { row, reply: row.lastReply, stale: true };
@@ -261,18 +279,19 @@ export async function checkDispatch(services: RemoteServices, bot: Bot, ref: str
 /** Stops a dispatched agent: denies a pending permission with interrupt, else reloads to cut the turn. */
 export async function stopDispatch(services: RemoteServices, bot: Bot, ref: string, archive: boolean): Promise<Dispatch> {
   const row = await myDispatch(services, bot, ref);
-  if (row.state === "stopped") return row;
-  if (row.agentId) {
-    const agentId = row.agentId;
-    await services.hosts.use(row.serverId, async (api) => {
-      const handle = api.agents.ref(agentId);
-      const snapshot = (await handle.refresh())?.agent as AgentView | undefined;
-      const permission = snapshot?.pendingPermissions?.[0];
-      if (permission) await handle.respondToPermission({ requestId: permission.id, response: { behavior: "deny", message: `Stopped by ${bot.name}.`, interrupt: true } as never });
-      else if (snapshot && (snapshot.status === "running" || snapshot.status === "initializing")) await handle.reload();
-      if (archive && snapshot && !snapshot.archivedAt) await handle.archive();
-    });
-  }
+  if (!row.agentId) throw new RemoteError("OUTCOME_UNKNOWN", "No confirmed remote agent id. Nothing was stopped or archived. Check again after reconciliation.");
+  if (row.state === "stopped" && !archive) return row;
+  const agentId = row.agentId;
+  await services.hosts.use(row.serverId, async (api) => {
+    const handle = api.agents.ref(agentId);
+    const snapshot = (await handle.refresh())?.agent as AgentView | undefined;
+    if (!snapshot) throw new RemoteError("NOT_FOUND", "The remote agent could not be found. Stop and archive are unconfirmed.");
+    if (snapshot.archivedAt) return;
+    const permission = snapshot.pendingPermissions?.[0];
+    if (permission) await handle.respondToPermission({ requestId: permission.id, response: { behavior: "deny", message: `Stopped by ${bot.name}.`, interrupt: true } as never });
+    else if (snapshot.status === "running" || snapshot.status === "initializing") await handle.reload();
+    if (archive) await handle.archive();
+  });
   const saved = await services.dispatches.patch(row.id, (current) => ({ ...current, state: "stopped", stateReason: `Stopped by ${bot.name}.`, pendingPermission: null }));
   return saved ?? row;
 }

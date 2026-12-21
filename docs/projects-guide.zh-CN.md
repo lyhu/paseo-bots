@@ -1,253 +1,127 @@
-# 项目负责人 Bot 上手指南：一个 Bot 管一个跨机项目
+# 项目负责人 Bot 上手指南
 
-这份指南讲清楚三件事：
+一个 Bot 可以同时负责同一项目在开发、测试、生产节点上的副本。你在控制端与它对话，它通过 Paseo 连接目标节点，在指定工作区启动 Agent，并把结果带回发起对话。
 
-- 怎样让**一个 bot 负责一个项目**，即使这个项目的开发、测试、生产副本分布在不同的 Paseo 节点上；
-- 怎样**只和负责人 bot 对话**，就能在任意节点上开 agent 干活、收进度；
-- 怎样让 **bot 之间互相问询**，例如项目 bot 问运维 bot：“各台服务器现在怎么样？”
-
-全程约 15 分钟。实现原理见 [ADR 0001](adr/0001-project-links-and-remote-dispatch.md)。
-
----
+下文以当前仓库版本和三个测试节点为例。请把示例主机、目录、分支和命令换成自己的值。首次验证请用隔离环境，示例中的 prod-node 也是测试机。设计见 [ADR 0001](adr/0001-project-links-and-remote-dispatch.md)。
 
 ## 0. 先认识几个角色
 
-| 角色 | 是什么 | 从哪里来 |
-| --- | --- | --- |
-| **控制端** | 装了 paseo-bots 的那台 Paseo，所有 bot 都住在这里 | 你平时打开 Bots 的那台 |
-| **节点（host）** | 其他运行 Paseo 的机器：开发机、测试机、生产机… | 在控制端用 `paseo host add` 接入 |
-| **Bot 构建器（Bot Builder）** | 内置的“造 bot 的 bot”，拥有**机群管理员**权限 | 新建 Bot → 选 **Bot 构建器** 模板 |
-| **项目负责人（Project Lead）** | 负责一个项目的 bot | 让 Bot 构建器提案创建，或用模板新建 |
-| **机群运维（Fleet Ops）** | 负责所有 Paseo 机器的 bot | 同上 |
-| **集群运维（Cluster Ops）** | 负责一个集群（K8s 或一组服务器）的 bot | 同上 |
-| **项目关联（Project link）** | “某个 bot 负责某台节点上的某个 project”这条记录，带环境标签（dev/test/prod）、用途和笔记 | 自动发现后一键关联 |
+| 角色 | 负责什么 |
+| --- | --- |
+| 控制端 | 安装 paseo-bots，运行所有 Bot，保存关联、账本和记忆 |
+| 节点（Host） | 运行 Paseo 的开发机、测试机或生产机，执行远端任务 |
+| Bot 构建器（Bot Builder） | 提案创建 Bot，管理项目、关联和工作区，默认拥有机群管理员权限 |
+| 项目负责人（Project Lead） | 负责一个项目的多个副本，例如 `shop@dev`、`shop@test` 和 `shop@prod` |
+| 机群运维（Fleet Ops） | 回答各台机器的运行情况，需要时现场采集 |
+| 集群运维（Cluster Ops） | 负责一个集群或一组服务器，使用指定管理节点 |
 
-一个项目在三台节点上各有一个副本，关联给同一个负责人 bot 后，显示为 `shop@dev`、`shop@test`、`shop@prod`。
+## 1. 准备控制端和节点
 
----
+1. 控制端、节点和客户端使用 Paseo 0.22.1 或更高版本。先在控制端和每台节点上用准备选用的 provider（如 Claude 或 Codex）完成一次普通对话，确认登录、模型和审批方式可用。在每台节点打开同一仓库的副本，例如在 Paseo 中打开 `/srv/shop`。还没有项目时见场景七。
+2. 在控制端注册互联主机。客户端保存的主机列表与控制端的互联主机列表相互独立。下面假设控制端运行 Paseo 的账号能通过 SSH 登录远端，且远端 Paseo 已运行。核对主机身份后，在控制端执行以下命令。
 
-## 1. 准备（一次性）
-
-**① 每台节点都要装好 Paseo（0.22.1 及以上），并在上面打开过项目。**
-在节点上打开项目目录就行，例如 Paseo 里 *Open folder* 选 `/srv/shop`。也可以先不打开，之后让 Bot 构建器替你建（见场景 7）。
-
-**② 在控制端接入每台节点：**
-
-```bash
-paseo host add ws://10.0.0.11:6767 --label dev-node
-paseo host add ws://10.0.0.12:6767 --label test-node
-paseo host add ws://10.0.0.13:6767 --label prod-node
-paseo host ls          # 确认都是 online
-```
-
-标签起得有意义一些，比如带上 `dev`、`test`、`prod`。bot 会参考标签和路径猜测每个副本属于哪个环境。
-
-**③ 在控制端安装插件：**
-
-```bash
-paseo plugin install npm:@oliexe/paseo-bots     # 或本地检出目录：paseo plugin install "$PWD"
-```
-
-**④ 节点上要有可用的 agent provider**（Claude / Codex / OpenCode 等），否则远端 agent 起不来。
-
-> [!NOTE]
-> 插件只需装在控制端。节点上不用装任何东西：控制端通过 Paseo 自带的多主机连接去节点上开 workspace 和 agent。
-
----
-
-## 2. 场景一：创建 Bot 构建器
-
-1. 打开 **Bots** → **新建 Bot** → 选模板 **Bot 构建器**，保存。
-2. 打开它的设置 → **自动化** 分组 → **项目**，可以看到 **机群管理员** 开关已经打开。
-
-机群管理员可以看到所有节点，能在任意节点上建 project / workspace / agent，也能把项目关联给别的 bot。这个权限只在本机有效，导出或导入 bot 时会自动去掉。
-
----
-
-## 3. 场景二：说一句话，造出项目负责人并自动关联所有副本
-
-对 Bot 构建器说：
-
-```text
-帮我建一个负责 shop 项目的 bot（开发、测试、生产各一个副本），再建一个负责所有 Paseo 机器的运维 bot。
-```
-
-它会这样做：
-
-1. 调用 `discover_projects` 扫描所有在线节点。同一个 git remote（或同名目录）的副本会被归为一组，例如：
-
-   ```text
-   shop (match 100%) — 3 copies · remote:github.com/acme/shop
-   - host dev-node   · /root/e2e/b/shop       · looks like dev
-   - host prod-node  · /root/e2e/c/shop       · looks like prod
-   - host controller · /root/e2e/a/shop-test  · looks like test
+   ```bash
+   paseo host add ssh://dev@buildbox --label dev-node
+   paseo host add ssh://qa@testbox --label test-node
+   paseo host add ssh://ops@prod-sandbox --label prod-node
+   paseo host ls
    ```
 
-2. 调用 `propose_changes`，在对话里出一张卡片，内容是新建 **Shop Lead**（项目负责人模板）和 **Fleet Ops**（机群运维模板）。
-3. **你点卡片上的保存**，bot 才会真正创建。创建 bot 永远需要你确认。
-4. 接着对它说“把 shop 的所有副本关联给 Shop Lead”，它会调用 `link_projects`：
+   每个节点应显示在线。离线时用 `paseo host inspect hst_...` 查看对应注册记录，检查 SSH 认证和目标端口。请勿为了测试把本地监听端口暴露到公网。
+3. 只安装信任的插件，插件使用服务账号的权限。打开控制端的 **设置 → 插件 → Enable plugins**。要验证本分支，在包含这些改动的源码根目录执行以下命令。已发布的 npm 版本可能与本分支不同。
 
-   ```text
-   Shop Lead now leads 3 project copies (3 new):
-   - shop@dev  on dev-node   · /root/e2e/b/shop
-   - shop@prod on prod-node  · /root/e2e/c/shop
-   - shop@test on controller · /root/e2e/a/shop-test
+   ```bash
+   npm ci
+   paseo plugin install "$PWD"
+   paseo plugin ls paseo-bots
    ```
 
-也可以手动关联：打开 Shop Lead 的设置 → **项目** → **查找项目**，搜 `shop`，点 **全部关联**。
+   确认插件自己的开关也已打开，状态为 `running`。未运行时查 `paseo plugin logs paseo-bots`。更新插件时请同步更新服务端和客户端界面，旧面板缺少新的编辑冲突检查字段。
+4. 在客户端选择控制端的 **Bots**。节点不用安装此插件。下面创建的 Bot 都把 **Host** 留在控制端，跨机工作通过项目关联完成。把 Bot 自身切到其他 Host 会使本机的工具、记忆和交接不可用。
 
-> [!TIP]
-> 环境猜错了，或者想写清楚用途，就在 **已关联项目** 里点开某个副本，改 **环境标签**、**用途**、**笔记**，再点 **检查**，验证它在节点上还存在。
+## 2. 场景一　创建 Bot 构建器
 
----
+打开 **Bots → 新建 Bot**，选 **Bot 构建器** 模板，选择可用模型并保存。在该 Bot 的 **设置 → 自动化 → 项目** 中确认 **机群管理员** 已打开。管理员可在节点创建项目、启动 Agent、管理其他 Bot 的关联。仅给信任的 Bot 授权。
 
-## 4. 场景三：只和负责人 bot 说话，它去节点上干活
+## 3. 场景二　发现并关联所有副本
 
-打开 Shop Lead，直接说：
+对构建器说下面这段话。
 
-```text
-在开发环境跑一遍测试，告诉我结果。
-```
+> 请发现 shop 的开发、测试和生产副本，显示节点、仓库和目录。用项目负责人模板创建 Shop Lead，用机群运维模板创建 Fleet Ops。我保存提案后，请把确认的三个副本分别以 dev、test、prod 关联给 Shop Lead。
 
-接下来发生的事：
+1. 检查 `discover_projects` 的在线节点和各条 `ref`（serverId:projectId）。同一 Git remote 是较强的分组依据。多个副本只有目录同名或多个分组并列时，先核对路径，再让构建器用明确的 `ref` 列表调用 `link_projects`。标签、路径和分支只用来推测环境。
+2. 构建器用 `propose_changes` 提案。在卡片上核对角色、机群管理和联系其他 Bot 的授权提示，确认后点 **保存**。未保存不会创建。用这四个模板提案新建时，额外指令会保留角色规则。已有 Bot 需要自行核对常驻指令。
+3. 让构建器用 `list_projects` 查看 Shop Lead。如果保存后模型没有继续调用工具，补一句“现在把确认的三个副本关联给 Shop Lead”。应看到三个不同的 `lnk_...`，分别对应 `shop@dev`、`shop@test`、`shop@prod` 和正确节点。离线或部分失败时只补关联缺失的副本。
+4. 也可以在 Shop Lead 的 **项目 → 查找项目** 搜索 shop，核对分组后点 **关联** 或 **全部关联**。打开 **已关联项目** 中的副本，调整环境标签、用途、笔记和权限，点 **保存**。重新打开后点 **检查** 核对节点和项目状态。检查不会保存编辑。若提示字段冲突，重新打开，核对最新值后再提交。
 
-1. Shop Lead 调用 `delegate_task`，在 **dev-node** 的 shop 项目里开一个 coding agent，并立刻回复 “Started an agent in shop@dev …”。
-2. 远端 agent 干完活（或需要审批、失败、被中断、节点掉线）时，控制端会自动往 Shop Lead 的这个对话里发一条 **远程 agent 报告**：
+## 4. 场景三　让负责人执行远端任务
 
-   ```text
-   [Remote agent report from paseo-bots …]
-   project: shop@dev (host dev-node) · workspace master
-   state: done (turn 1)
-   reply: tests: 12 passed, 0 failed
-   ```
+打开 Shop Lead，对它说下面这段话。请把 main 换成实际工作区名称。
 
-3. Shop Lead 读到报告后，用人话告诉你结果。
+> 只在 shop@dev 的 main 工作区执行 hostname、pwd 和仓库实际的测试命令。报告命令、退出码和结果，不要改代码。
 
-后续你可以接着说：
+检查 `delegate_task` 返回的派发 ID（`dsp_...`）和目标节点。打开 dev-node 的 Agent 时间线，核对实际目录、测试命令和输出，再与发起对话中的 `[Remote agent report …]` 对照。`done` 只表示该轮结束，测试是否通过要看实际输出和退出码。
 
-| 你说 | bot 用的工具 |
+| 继续操作 | 工具和核对点 |
 | --- | --- |
-| “让它顺便把 lint 也修了” | `message_agent`：给同一个 agent 追加指令 |
-| “现在跑到哪了？” | `check_agent` / `list_my_agents` |
-| “停掉它” | `stop_agent`（加上归档也行） |
-| “在 dev 上开个新分支 feature-x 做这个需求” | `create_workspace`（git worktree）+ `delegate_task` |
+| 查看进度 | `check_agent` 或 `list_my_agents`。从其他对话查询不会取代给原对话的报告 |
+| 让同一个 Agent 继续工作 | `message_agent`，报告仍回到原发起对话 |
+| 停止或归档 | `stop_agent`，需要已经确认的远端 Agent ID |
+| 在新分支工作 | 先 `create_workspace`，再用返回的工作区 ID 调用 `delegate_task` |
+| 处理审批 | 按报告中的主机和 Agent ID 在目标节点批准或拒绝。要拒绝并中断也可用 `stop_agent` |
 
-**远程 Agent** 面板（设置 → 项目）里能看到 bot 在各节点上开的所有 agent 和它们的状态。
+重名时，在 `list_projects` 中找关联 ID 和工作区 ID。主机重名时让构建器查 `fleet_overview`，使用 serverId。显式指定的 provider 不可用时会报错，请检查节点的模型配置。
 
-> [!IMPORTANT]
-> 远端 agent 需要审批时，报告会告诉你是哪台节点、哪个 agent。审批要去那台节点上做：在 Paseo 里切到那台 host 打开该 agent，或者让 bot 用 `stop_agent` 拒绝。
+## 5. 场景四　跨对话复用项目记忆
 
----
+> 用 update_project_notes 记住 shop@dev 用于开发，main 工作区负责集成。把刚验证的测试命令也记到项目笔记。
 
-## 5. 场景四：项目记忆，跨节点、跨对话都记得
+用 `list_projects` 核对副本和工作区笔记。新开一个 Shop Lead 对话，问“哪个副本做开发，main 用来做什么，测试命令是什么”，与刚保存的内容对照。
 
-负责人 bot 会把每个副本 / workspace 是干什么的记下来。你也可以直接要求：
+- 插件根据关联生成只读的 `memory/projects.md`，在 **设置 → 知识 → 记忆** 中查看。通过 **项目** 编辑笔记。已有用户文件、旧版文件或手改副本会保留，插件改用 `memory/projects.generated.md`。两个文件名均被占用时跳过生成。
+- 新对话的 Projects 段最多 7,000 字符，包含笔记和近期动态摘要。信息不足时让 Bot 调用 `list_projects`、`project_activity` 或查看生成文件。不要把密钥写进指令和笔记。
 
-```text
-记住：dev 是做功能开发的，测试命令是 make test，目前 12 个用例全过。
-```
+## 6. 场景五　直接在节点操作
 
-bot 会调用 `update_project_notes`，结果写到两个地方：
+在 dev-node 的 shop 项目里直接新建工作区，手动开一个 Agent，问它当前目录。在 **项目 → 项目动态** 核对工作区、标题和回复摘要，再在这个人工对话里完成一次短问答，等下一次巡检后检查新增记录。也可以问 Shop Lead “最近 dev 上有人动过什么”，核对 `project_activity` 中的 `direct` 记录和每日日志。
 
-- 这个 bot 的记忆文件 `memory/projects.md`（设置 → 知识 → 记忆 里能看到）；
-- 每个新对话的系统提示词里的 **Projects** 段：链接、用途、笔记、最近动态都在里面。下次开新对话，bot 一上来就知道 `shop@prod` 在哪台机器、怎么测试。
+控制端关联时尝试记录基线，失败时提示并在后续扫描恢复。此后约每 60 秒巡检一次。后台、已归档和插件派发的 Agent 不计入人工动态。两次巡检间完成多轮通常只能看到最后一轮，巡检前已归档的工作可能漏掉。需要继续跟踪已结算的派发时，请通过负责人调用 `message_agent`。
 
-每次派发的结果也会自动记成**项目动态**，并写进每日日志。
+## 7. 场景六　项目 Bot 向运维 Bot 问询
 
----
+先让构建器在 dev-node 和 prod-node 上分别打开 `/srv/ops`，关联给 Fleet Ops 并标明环境。每台要采集的主机都需要一个这样的项目，可复用已有工作区。目录不存在时按场景七准备。
 
-## 6. 场景五：你直接在节点上操作，负责人 bot 也会知道
+1. **现场采集。** 对 Shop Lead 说“请问 Fleet Ops，现场采集开发机和生产机当前的 hostname、uptime、df -h 和时间”。检查 `ask_bot` 交接卡，打开 Fleet Ops 的对话，核对两条 `delegate_task`、目标节点、采集时间和结果。两台主机的报告先到 Fleet Ops，它的回复再以 Completion update 回到 Shop Lead。中途回复可能只包含部分结果。
+2. **复用已知结果。** 让 Fleet Ops 用 `update_project_notes` 保存结果和时间。再请 Shop Lead 问 Fleet Ops “只按刚才的记录复述采集时间和磁盘结果，无需重新采集”。核对内容一致且无新增派发。未出现交接时，检查两个 Bot 是否都在本机、是否允许联系其他 Bot，并处理待确认请求。
+3. **集群运维。** 让构建器按 `cluster-ops` 模板提案创建 Cluster Ops，保存后将测试集群管理机的 ops 项目关联给它。记录测试用的只读 kubectl context 和命名空间。让 Shop Lead 问 Cluster Ops 哪些 Pod 未就绪，对照管理机上 `kubectl --context <测试上下文> -n <命名空间> get pods` 的实际输出。没有 Kubernetes 时可以关联一组测试机，逐台核对主机名和负载。模板中的只读指令仍需配合账号权限。
 
-特殊情况下你可能会绕过 bot，直接到 dev-node 的 shop 项目里新建 workspace / worktree、开 agent 聊天。这没问题：
+## 8. 场景七　构建器管理项目、工作区和 Agent
 
-- 控制端大约每 **60 秒**巡检一次所有已关联的项目；
-- 新的 workspace、不是 bot 开的 agent 开始或结束，都会被记成 `direct` 类型的**项目动态**，带上 agent 的标题和最后回复摘要；
-- 这些动态会写进负责人 bot 的 `memory/projects.md` 和提示词，你问 “最近 dev 上有人动过什么？” 它就能回答（工具 `project_activity`）。
-
-设置 → 项目 → **项目动态** 里也能直接看到。
-
----
-
-## 7. 场景六：项目 bot 找运维 bot，运维 bot 现场采集
-
-**先给运维 bot 配上“采集点”。** 对 Bot 构建器说：
-
-```text
-在 dev-node 的 /srv/ops 和 prod-node 的 /srv/ops 建项目，关联给 Fleet Ops，作为运维采集点。
-```
-
-Bot 构建器调用 `create_project`。目录已存在就直接打开成项目并关联（重复调用也不会多开 workspace）。目录不存在时，加上 `bootstrap` 它会先派一个 setup agent 去建目录（可选 clone 仓库），等报告回来再建项目、关联。setup agent 借用该节点上已有的某个 workspace 运行，所以节点上至少要打开过一个项目。
-
-**然后对 Shop Lead 说：**
-
-```text
-发布前帮我问问运维：开发机和生产机现在磁盘、负载怎么样？
-```
-
-链路是这样的：
-
-```mermaid
-sequenceDiagram
-  participant U as 你
-  participant L as Shop Lead
-  participant O as Fleet Ops
-  participant D as dev-node agent
-  participant P as prod-node agent
-  U->>L: 问服务器情况
-  L->>O: ask_bot（不等待）
-  alt Fleet Ops 记忆里已有新鲜信息
-    O-->>L: 直接回答（Completion update）
-  else 不清楚
-    O->>D: delegate_task 采集 hostname / uptime / df
-    O->>P: delegate_task 采集
-    D-->>O: 远程 agent 报告
-    P-->>O: 远程 agent 报告
-    O-->>L: 汇总回答（Completion update）
-  end
-  L-->>U: 转告结论
-```
-
-- Shop Lead 用 `ask_bot` 给 Fleet Ops 发消息，你能看到一张交接卡，点开就是 Fleet Ops 的对话；
-- Fleet Ops 记得就直接答；不记得就对自己的 ops 采集点 `delegate_task`，现场收集；
-- 报告回到 Fleet Ops 的对话。Fleet Ops 每答完一轮，答复都会以 **Completion update**（一条来自另一个 agent 的消息）自动推回 Shop Lead 的对话；
-- Fleet Ops 会用 `update_project_notes` 把结论记下来，下次同样的问题可以直接回答。
-
-运维模板的常驻指令里已经写好了“先查记忆、不够再采集、只读命令”的规矩，不用你额外交代。
-
----
-
-## 8. 场景七：Bot 构建器在任意节点上建 project / workspace / agent
-
-Bot 构建器是机群管理员，可以直接说：
-
-| 你说 | 它用的工具 |
+| 对构建器说 | 工具和条件 |
 | --- | --- |
-| “给我看看整个机群：每台机器上有哪些项目，各归哪个 bot” | `fleet_overview` |
-| “在 prod-node 上把 /srv/billing 建成项目，关联给 Billing Lead” | `create_project` + `link_to` |
-| “在 test-node 的 shop 上开个 hotfix 分支的 workspace” | `create_workspace` |
-| “在 prod-node 的 billing 里开个 agent 看看日志目录” | `delegate_task`（`host` + `workspace`，不需要事先关联） |
+| 列出整个机群的项目和负责人 | `fleet_overview`，核对在线状态、serverId 和归属 |
+| 在 test-node 上打开 /srv/billing 并关联给已创建的 Billing Lead | `create_project`，传 `host`、`path` 和 `link_to` |
+| 为 Shop Lead 的 shop@test 新建 hotfix 分支工作区 | `create_workspace`，传 `bot`、`project` 和 `branch`。先确认有关联、允许创建工作区，且仓库可建 worktree |
+| 在 test-node 的 billing 工作区开 Agent 核对目录 | `delegate_task`，给出 `host` 和明确的 `workspace` ID |
 
----
+目录必须是节点上的绝对路径，不能用 `~`。目录不存在时，使用 `bootstrap: true` 派 setup agent 准备目录，可选无内嵌凭据的 `clone_url`。节点上需要已有可用工作区作为启动位置，否则先在节点创建目录并打开。等报告确认命令成功，再用同一 host、path 和 link_to 调用 `create_project` 完成关联。检查再次打开已有目录没有重复建工作区。setup agent 有派发记录和报告，不计入项目动态。
 
-## 9. 设置面板速查（Bot 设置 → 自动化 → 项目）
+## 9. 设置面板速查
 
-| 区块 | 作用 |
+在 **Bot 设置 → 自动化 → 项目** 查看下列区块。
+
+| 区块 | 核对内容 |
 | --- | --- |
-| **已关联项目** | 每个副本的节点、路径、环境、状态（正常 / 节点离线 / 已失效）。点开可以改环境标签、用途、笔记、权限（**启动 Agent** / **创建工作区**），也可以 **检查**、**解除关联** |
-| **查找项目** | 跨节点搜索，按 git remote / 目录名分组，**关联** 或 **全部关联** |
-| **远程 Agent** | 这个 bot 在各节点上开的 agent，以及它们的状态 |
-| **项目动态** | bot 的派发结果，以及人在节点上的直接操作 |
-| **机群管理员** | 是否允许这个 bot 管理所有节点和其他 bot 的项目 |
+| 已关联项目 | 节点、路径、环境、用途、笔记、权限和可用工作区。活跃任务结束或停止后再解除关联 |
+| 查找项目 | 按仓库或目录名分组，逐个核对后关联。查询报错时点重试 |
+| 远程 Agent | 活跃、近期结束和有无法投递报告的任务。点开查看回复、审批和报告详情 |
+| 项目动态 | 最近的派发结果和人工操作 |
+| 机群管理员 | 本机授权，允许管理其他 Bot 的关联和跨主机资源 |
 
----
+## 10. 故障处理和数据边界
 
-## 10. 常见问题与限制
-
-- **节点离线怎么办？** 派发账本存在控制端，`list_my_agents` 照样能看。节点掉线约 1 分钟后，bot 会收到一条“节点离线”报告；节点恢复后会继续对账（每 20 秒一次），agent 干完了照样补发报告。
-- **重复派发？** bot 重试时会带上同一个 `request_key`，同一个任务不会被开两次。
-- **权限是安全边界吗？** 不是。**启动 Agent** / **创建工作区** 开关和机群管理员只是防止 bot 误操作的护栏。能连上节点的人本来就能直接操作节点，节点本身的访问控制请在 Paseo 层面做。
-- **在节点上直接继续 bot 开的 agent？** 可以，但这个 agent 的报告已经结算过，后续对话不会再回推，只会作为 agent 级动态出现。
-- **巡检延迟：** 直接操作大约 60 秒后才会出现在动态里。关联建立的那一刻会立即记下基线，所以关联之前的历史不会刷屏，关联之后的操作也不会漏。
-- **报告去哪了？** 报告会进入发起派发的那个 bot 对话，不进 Inbox。对话被归档的话，报告会标记为无法投递，可以在 **远程 Agent** 里查看结果。
-- **删除 bot 后：** 它的项目关联会被自动清理，节点上的 project 和 workspace 不受影响。
-- **导出 / 导入 bot：** 关联和机群管理员权限都不会随 bot 导出，它们只属于这台控制端。
+- **节点离线或派发结果未知。** 控制端约每 20 秒对账。用 `list_my_agents` 查本地账本。`unknown` 或 `pending` 时先查原派发，等对账确认 ID。不要换键盲目重发。`request_key` 是可选项，复用派发需同一 Bot、发起对话、目标和请求键，保持任务内容一致。
+- **报告找不到。** 报告发往原对话，不进 Inbox。原对话归档后，可在 **远程 Agent** 打开无法投递的报告。
+- **权限。** 新关联默认允许启动 Agent 和创建工作区。普通 Bot 不能通过重新关联增加现有关联的权限，也不能解除受限关联。请在关联时核对授权，在节点上配置实际访问控制。
+- **解绑和删除。** 单独解绑会删除该关联笔记，最后一个关联解除后清理校验通过的生成文件。删除 Bot 后，控制端读到有效配置时清理其关联。历史记录保留，节点上的项目和工作区不受影响。
+- **导出和导入。** 关联和机群管理员权限保留在控制端。含记忆导出会过滤带生成标识的项目文件和项目动态日志行。普通记忆或对话摘要中自行写入的项目内容仍可能随包导出，分享前请检查。

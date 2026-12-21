@@ -10,7 +10,7 @@ import type { DispatchStore } from "./stores";
 // Keeps the dispatch ledger in step with the hosts and tells the bot chat what
 // happened. Two signals only (spike E3: cross-host subscribe delivers nothing):
 // one waitForFinish loop per running dispatch, and a reconcile pass every 20 s
-// that lists this host's agents on each host by label. Reports go to the bot
+// that reads each agent by id or dispatch label. Reports go to the bot
 // chat with activeTurnBehavior "queue" and a deterministic message id, so a
 // busy chat isn't interrupted and a replay is never a second message (E4).
 
@@ -126,7 +126,7 @@ export class RemoteWatcher {
     }, now);
     if (!after || !before) return after;
     const previous: Dispatch = before;
-    if (reportable(previous, after) && after.state !== "needs_input") {
+    if (after.purpose !== "bootstrap" && reportable(previous, after) && after.state !== "needs_input") {
       await this.deps.record([{
         botId: after.botId,
         linkId: after.linkId,
@@ -219,36 +219,23 @@ export class RemoteWatcher {
   }
 
   private async reconcileHost(serverId: string, self: string, group: Dispatch[]): Promise<void> {
-    let found: Map<string, AgentView>;
-    try {
-      found = await this.deps.hosts.use(serverId, async (api) => {
-        const page = await api.agents.list({ filter: { labels: { [ORIGIN_LABEL]: self }, includeArchived: true, includeBackground: true }, sort: [{ key: "updated_at", direction: "desc" }], page: { limit: 200 } });
-        const map = new Map<string, AgentView>();
-        for (const { agent } of page.entries) {
-          const dispatchId = agent.labels?.[DISPATCH_LABEL];
-          if (dispatchId && !map.has(dispatchId)) map.set(dispatchId, agent as AgentView);
-        }
-        return map;
-      }, { checkOnline: false });
-    } catch (error) {
-      if (classifyRemoteError(error) === "host_offline") for (const row of group) await this.offline(row.id, message(error));
-      return;
-    }
     for (const row of group) {
       // A dispatch still being created belongs to its tool call for a minute, and a
-      // watched one to its loop: a list read before its turn ended would be stale.
+      // watched one to its loop: a snapshot read before its turn ended would be stale.
       if (row.state === "pending" && Date.now() - Date.parse(row.createdAt) < 60_000) continue;
       if (this.loops.has(row.id)) continue;
       try {
         await this.deps.hosts.use(serverId, async (api) => {
-          let agent = found.get(row.id) ?? null;
-          if (!agent && row.agentId) agent = ((await api.agents.ref(row.agentId).refresh())?.agent as AgentView | undefined) ?? null;
+          // An uncertain create may be older than the first page of the host's agents.
+          const agent = row.agentId
+            ? (await api.agents.ref(row.agentId).refresh())?.agent as AgentView | undefined
+            : (await api.agents.list({ filter: { labels: { [ORIGIN_LABEL]: self, [DISPATCH_LABEL]: row.id }, includeArchived: true, includeBackground: true } })).entries[0]?.agent as AgentView | undefined;
           if (!agent) {
             await this.apply(row.id, { kind: "missing" });
             return;
           }
           if (!row.agentId && agent.id) {
-            await this.deps.dispatches.patch(row.id, (current) => ({ ...current, agentId: agent!.id!, state: current.state === "pending" || current.state === "unknown" ? "dispatched" : current.state, misses: 0 }));
+            await this.deps.dispatches.patch(row.id, (current) => ({ ...current, agentId: agent.id!, state: current.state === "pending" || current.state === "unknown" ? "dispatched" : current.state, misses: 0 }));
           }
           const agentId = row.agentId ?? agent.id ?? null;
           const idle = (agent.status ?? "idle") === "idle" && !agent.archivedAt && !(agent.pendingPermissions?.length);

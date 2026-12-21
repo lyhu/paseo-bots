@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { foldText } from "../../shared/activity";
+import { foldText, redactSecrets } from "../../shared/activity";
 import { isBotActive, isBotLocal, type Bot } from "../../shared/bot";
 import { LINK_ACTIONS, countedNames, isActiveDispatch, linkLabel, type Dispatch, type ProjectLink } from "../../shared/projects";
-import { bestGroup, candidateRef, groupCandidates, readHostProjects, workspaceName } from "../remote/discovery";
+import { bestGroup, byIdOrName, candidateRef, groupCandidates, readHostProjects, resolveHost, visibleWorkspaces, workspaceName } from "../remote/discovery";
 import { checkDispatch, describeDispatch, messageDispatch, resolveLink, startDispatch, stopDispatch, type DispatchTarget } from "../remote/dispatch";
 import { RemoteError } from "../remote/hosts";
 import type { RemoteServices } from "../remote/index";
@@ -27,8 +27,7 @@ function services(caller: ToolCaller): RemoteServices {
 async function subject(caller: ToolCaller, ref: string | undefined): Promise<Bot> {
   if (!ref?.trim()) return caller.bot;
   const bots = (await caller.host.bots()).filter(isBotActive);
-  const key = ref.trim().toLowerCase();
-  const found = bots.find((bot) => bot.id === ref.trim()) ?? bots.find((bot) => bot.name.trim().toLowerCase() === key);
+  const found = byIdOrName(bots, ref, (bot) => [bot.name]);
   if (!found) throw new RemoteError("NO_BOT", `There's no bot "${ref}". Bots: ${bots.map((bot) => bot.name).join(", ")}.`);
   if (found.id !== caller.bot.id && caller.bot.fleetAdmin !== true) throw new RemoteError("NOT_ALLOWED", "Only a fleet admin bot (the Bot Builder) can manage another bot's projects.");
   const name = found.name;
@@ -52,7 +51,7 @@ function dispatchJson(row: Dispatch, extra: Record<string, unknown> = {}): strin
 }
 
 function clipReply(reply: string | null | undefined): string {
-  const text = reply?.trim() ?? "";
+  const text = redactSecrets(reply?.trim() ?? "");
   if (!text) return "(no reply yet)";
   return text.length > REPLY_MAX ? `${text.slice(0, REPLY_MAX)}\n[cut at ${REPLY_MAX} characters]` : text;
 }
@@ -119,7 +118,7 @@ export const projectActivity = defineTool({
 
 export const linkProjects = defineTool({
   name: "link_projects",
-  description: "Link project copies to you (or, for a fleet admin, to another bot) so you can work on them: pass refs from discover_projects with an env label (dev, test, prod...) and purpose, or pass query to link every copy of the single best-matching project.",
+  description: "Link project copies to you (or, for a fleet admin, to another bot) so you can work on them: pass refs from discover_projects with an env label (dev, test, prod...) and purpose, or pass query for the single best match. Multiple copies without a shared Git remote require explicit refs.",
   input: z.object({
     projects: z.array(z.object({
       ref: z.string().min(3).max(300).describe("The ref from discover_projects (serverId:projectId)."),
@@ -148,9 +147,12 @@ export const linkProjects = defineTool({
           ? `"${query}" doesn't pick one project clearly. Candidates: ${groups.map((candidate) => `${candidate.name} (${Math.round(candidate.score * 100)}%: ${candidate.copies.map((copy) => `${candidateRef(copy)} on ${copy.hostLabel}`).join(", ")})`).join("; ")}. Call link_projects again with refs.`
           : `No project matches "${query}". Use discover_projects without a query to see everything.`;
       }
+      if (group.key.startsWith("name:") && group.copies.length > 1) {
+        return `These folders share a name but have no shared Git remote. Nothing linked. Call link_projects with explicit refs: ${group.copies.map((copy) => `${candidateRef(copy)} on ${copy.hostLabel} (${copy.rootPath ?? "?"})`).join(", ")}.`;
+      }
       requests = group.copies.map((copy) => ({ ref: candidateRef(copy), name: group.name }));
     }
-    const result = await remote.link(target, requests);
+    const result = await remote.link(target, requests, { canGrant: fleetAdmin(caller) });
     const who = target.id === caller.bot.id ? "You now lead" : `${target.name} now leads`;
     const lines = result.linked.length ? [`${who} ${result.linked.length} project cop${result.linked.length === 1 ? "y" : "ies"} (${result.created} new):`, ...result.linked.map((link) => `- ${linkLabel(link)} [${link.id}] on ${link.hostLabel} · ${link.rootPath ?? "?"}${link.env ? "" : " · no env label yet (set one with update_project_notes)"}`)] : ["Nothing was linked."];
     if (result.errors.length) lines.push("Problems:", ...result.errors.map((error) => `- ${error}`));
@@ -168,6 +170,7 @@ export const unlinkProject = defineTool({
     const target = await subject(caller, ref);
     const remote = services(caller);
     const link = resolveLink(await remote.links.forBot(target.id), project);
+    if (!fleetAdmin(caller) && !LINK_ACTIONS.every((action) => link.allow.includes(action))) throw new RemoteError("NOT_ALLOWED", "Only a fleet admin or the user can remove a restricted project link.");
     await remote.unlink(target, link.id, force);
     return `Unlinked ${linkLabel(link)} (${link.id}). Its notes were removed with it.`;
   },
@@ -175,7 +178,7 @@ export const unlinkProject = defineTool({
 
 export const updateProjectNotes = defineTool({
   name: "update_project_notes",
-  description: "Remember what a project copy or one of its workspaces is for: purpose, notes (how to build, test, deploy; caveats), env label, the default workspace, and the provider for its agents. These feed your memory (memory/projects.md) and every new chat.",
+  description: "Remember what a project copy or one of its workspaces is for: purpose, notes (how to build, test, deploy; caveats), env label, the default workspace, and the provider for its agents. These feed your project memory and every new chat.",
   input: z.object({
     project: z.string().min(1).max(100).describe("Link id or name@env."),
     purpose: z.string().max(1000).optional(),
@@ -194,8 +197,7 @@ export const updateProjectNotes = defineTool({
     const remote = services(caller);
     const link = resolveLink(await remote.links.forBot(caller.bot.id), args.project);
     const findWorkspace = (ref: string) => {
-      const key = ref.trim().toLowerCase();
-      const found = link.workspaces.find((workspace) => workspace.id === ref.trim()) ?? link.workspaces.find((workspace) => workspace.name.toLowerCase() === key);
+      const found = byIdOrName(link.workspaces, ref, (workspace) => [workspace.name]);
       if (!found) throw new RemoteError("NO_WORKSPACE", `No workspace "${ref}" known in ${linkLabel(link)}: ${link.workspaces.map((workspace) => workspace.name).join(", ") || "none yet"}.`);
       return found;
     };
@@ -215,8 +217,9 @@ export const updateProjectNotes = defineTool({
         ...(workspace && args.workspace_notes !== undefined ? { workspaces: current.workspaces.map((entry) => (entry.id === workspace.id ? { ...entry, notes: args.workspace_notes! } : entry)) } : {}),
       };
     });
+    if (!updated) throw new RemoteError("NOT_LINKED", "The link was removed before the notes could be saved.");
     remote.touch(caller.bot.id);
-    return `Saved notes for ${linkLabel(updated ?? link)}${workspace ? ` (workspace ${workspace.name})` : ""}. They're in memory/projects.md and in your next chats.`;
+    return `Saved notes for ${linkLabel(updated)}${workspace ? ` (workspace ${workspace.name})` : ""}. They're in project memory and in your next chats.`;
   },
 });
 
@@ -224,20 +227,15 @@ export const updateProjectNotes = defineTool({
 
 async function hostTarget(caller: ToolCaller, remote: RemoteServices, hostRef: string, workspaceRef: string | undefined): Promise<DispatchTarget> {
   if (caller.bot.fleetAdmin !== true) throw new RemoteError("NOT_ALLOWED", "Only a fleet admin can start agents outside linked projects. Pass project instead.");
-  const entries = await remote.hosts.list();
-  const key = hostRef.trim().toLowerCase();
-  const entry = entries.find((candidate) => candidate.serverId === hostRef.trim() || candidate.label.toLowerCase() === key);
-  if (!entry) throw new RemoteError("HOST_OFFLINE", `No host "${hostRef}". Hosts: ${entries.map((candidate) => candidate.label).join(", ")}.`);
+  const entry = resolveHost(await remote.hosts.list(), hostRef);
   if (!workspaceRef?.trim()) throw new RemoteError("INVALID", "Name the workspace (id or name) on that host.");
   const workspace = await remote.hosts.use(entry.serverId, async (api) => {
-    const { entries: list } = await api.workspaces.list({ filter: { includeBackground: false } });
-    const all = list as unknown as { id: string; title?: string | null; name?: string | null; projectDisplayName?: string | null; workspaceDirectory?: string | null }[];
-    const wanted = workspaceRef.trim().toLowerCase();
-    return all.find((candidate) => candidate.id === workspaceRef.trim()) ?? all.find((candidate) => [candidate.title, candidate.name, candidate.workspaceDirectory].some((value) => value?.toLowerCase() === wanted));
+    return byIdOrName(await visibleWorkspaces(api), workspaceRef, (workspace) => [workspace.title, workspace.name, workspace.workspaceDirectory]);
   });
   if (!workspace) throw new RemoteError("NO_WORKSPACE", `No workspace "${workspaceRef}" on ${entry.label}.`);
   const name = workspace.title || workspace.name || workspace.id;
-  return { link: null, serverId: entry.serverId, hostLabel: entry.label, projectName: workspace.projectDisplayName ?? name, env: "", workspace: { id: workspace.id, name }, maxConcurrent: 4 };
+  const link = (await remote.links.forBot(caller.bot.id)).find((link) => link.serverId === entry.serverId && link.projectId === workspace.projectId) ?? null;
+  return { link, serverId: entry.serverId, hostLabel: entry.label, projectName: link?.projectName ?? workspace.projectDisplayName ?? name, env: link?.env ?? "", workspace: { id: workspace.id, name }, maxConcurrent: link?.maxConcurrentAgents ?? 4 };
 }
 
 export const delegateTask = defineTool({
@@ -258,12 +256,13 @@ export const delegateTask = defineTool({
   async run(args, caller) {
     const remote = services(caller);
     let target: DispatchTarget;
-    if (args.host && !args.project) target = await hostTarget(caller, remote, args.host, args.workspace);
+    if (args.host !== undefined && args.project !== undefined) throw new RemoteError("INVALID", "Use either host with workspace or a linked project.");
+    if (args.host !== undefined) target = await hostTarget(caller, remote, args.host, args.workspace);
     else {
       const link = resolveLink(await remote.links.forBot(caller.bot.id), args.project);
-      if (!link.allow.includes("dispatch")) throw new RemoteError("NOT_ALLOWED", `${linkLabel(link)} doesn't allow starting agents. The user can allow it in the bot's Projects settings.`);
       target = { link, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, maxConcurrent: link.maxConcurrentAgents };
     }
+    if (target.link && !target.link.allow.includes("dispatch")) throw new RemoteError("NOT_ALLOWED", `${linkLabel(target.link)} doesn't allow starting agents. The user can allow it in the bot's Projects settings.`);
     const result = await startDispatch(remote, { bot: caller.bot, chatId: caller.agentId }, target, {
       task: args.task,
       ...(args.workspace && !args.host ? { workspace: args.workspace } : {}),
@@ -274,11 +273,13 @@ export const delegateTask = defineTool({
     });
     const where = `${result.row.projectName || "project"}@${result.row.env || result.row.hostLabel} (host ${result.row.hostLabel})`;
     if (result.note === "OUTCOME_UNKNOWN") return `[OUTCOME_UNKNOWN] The request to ${where} was sent but not confirmed. Don't send it again with a new key: the watcher will find it by its label and report, or retry with the same request_key.\n${dispatchJson(result.row)}`;
-    if (result.reused) return `This request_key was already dispatched (${result.row.state}). Not sent again.\n${dispatchJson(result.row, { reply: result.row.lastReply ? clipReply(result.row.lastReply) : undefined })}`;
+    if (result.note === "AGENT_ID_UNSAVED") return `Started an agent in ${where}, but saving its id failed. Do not resend. Wait for reconciliation.\n${dispatchJson(result.row)}`;
+    if (result.reused) return `This request_key already has a dispatch (${result.row.state}).\n${dispatchJson(result.row, { reply: result.row.lastReply ? clipReply(result.row.lastReply) : undefined })}`;
     const notes = [result.note, args.request_key ? null : "No request_key was given, so a lost response can't be retried safely."].filter(Boolean);
     if (args.wait) {
-      const checked = await checkDispatch(remote, caller.bot, result.row.id, true);
+      const checked = await checkDispatch(remote, caller.bot, result.row.id, true, caller.agentId);
       if (checked.row.state === "done") return `The agent in ${where} finished:\n\n${clipReply(checked.reply)}\n\n${dispatchJson(checked.row)}`;
+      if (checked.row.state === "needs_input" || !isActiveDispatch(checked.row.state)) return `${describeDispatch(checked.row)}\n${dispatchJson(checked.row)}`;
       return `Started an agent in ${where}; it's ${checked.row.state}. Its report will arrive in this chat.${notes.length ? ` ${notes.join(" ")}` : ""}\n${dispatchJson(checked.row)}`;
     }
     return `Started an agent in ${where}. Its report will arrive in this chat; meanwhile tell the user what you dispatched.${notes.length ? ` ${notes.join(" ")}` : ""}\n${dispatchJson(result.row)}`;
@@ -287,7 +288,7 @@ export const delegateTask = defineTool({
 
 export const messageAgent = defineTool({
   name: "message_agent",
-  description: "Send a follow-up to an agent you started (answer its question, add instructions, continue the work). It queues behind a running turn instead of interrupting; the next report arrives in this chat.",
+  description: "Send a follow-up to an agent you started (answer its question, add instructions, continue the work). It queues behind a running turn instead of interrupting; the next report goes to the chat that originally dispatched the agent.",
   input: z.object({
     agent: z.string().min(1).max(100).describe("Dispatch id (dsp_…) or the remote agent id."),
     message: z.string().min(1).max(20_000),
@@ -296,7 +297,7 @@ export const messageAgent = defineTool({
   available: local,
   async run({ agent, message, request_key }, caller) {
     const row = await messageDispatch(services(caller), caller.bot, agent, message, request_key);
-    return `Sent. The agent in ${row.projectName}@${row.env || row.hostLabel} is working; its report will arrive here.\n${dispatchJson(row)}`;
+    return `Sent. Reports for ${row.projectName}@${row.env || row.hostLabel} go to ${row.chatId === caller.agentId ? "this chat" : `the original chat (${row.chatId})`}.\n${dispatchJson(row)}`;
   },
 });
 
@@ -306,7 +307,7 @@ export const checkAgent = defineTool({
   input: z.object({ agent: z.string().min(1).max(100), wait: z.boolean().optional() }),
   available: local,
   async run({ agent, wait = false }, caller) {
-    const { row, reply, stale } = await checkDispatch(services(caller), caller.bot, agent, wait);
+    const { row, reply, stale } = await checkDispatch(services(caller), caller.bot, agent, wait, caller.agentId);
     const head = `${row.projectName}@${row.env || row.hostLabel} · "${row.title}" · ${row.state}${stale ? " (host unreachable; last known state)" : ""}${row.pendingPermission ? ` · waiting for approval: ${row.pendingPermission.title}` : ""}${row.stateReason && row.state !== "done" ? ` · ${row.stateReason}` : ""}`;
     return `${head}\nLatest reply:\n${clipReply(reply)}\n${dispatchJson(row, { turns: row.turns })}`;
   },
@@ -323,7 +324,8 @@ export const listMyAgents = defineTool({
     const day = Date.now() - 24 * 3_600_000;
     const rows = (await remote.dispatches.all()).filter((row) => row.botId === caller.bot.id && (!link || row.linkId === link.id) && (include_finished || isActiveDispatch(row.state) || Date.parse(row.updatedAt) > day));
     if (rows.length === 0) return "No agents.";
-    return rows.slice(-40).map(describeDispatch).join("\n");
+    rows.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    return rows.filter((row, i) => i >= rows.length - 40 || isActiveDispatch(row.state)).map(describeDispatch).join("\n");
   },
 });
 
@@ -340,8 +342,9 @@ export const stopAgent = defineTool({
 
 export const createWorkspace = defineTool({
   name: "create_workspace",
-  description: "Create a workspace in one of your linked projects (needs the link's manage permission). With branch, it's a git worktree on a new branch cut from base; otherwise another workspace on the project folder.",
+  description: "Create a workspace in a linked project (requires manage). Fleet admins can specify another bot. With branch, it's a git worktree on a new branch cut from base; otherwise another workspace on the project folder.",
   input: z.object({
+    bot: z.string().max(100).optional().describe("Fleet admins only: the bot that owns the link."),
     project: z.string().max(100).optional(),
     title: z.string().max(100).optional(),
     branch: z.string().max(200).optional().describe("New branch for an isolated worktree."),
@@ -349,9 +352,10 @@ export const createWorkspace = defineTool({
     purpose: z.string().max(1000).optional().describe("What the workspace is for; saved as its notes."),
   }),
   available: local,
-  async run({ project, title, branch, base, purpose }, caller) {
+  async run({ bot, project, title, branch, base, purpose }, caller) {
     const remote = services(caller);
-    const link = resolveLink(await remote.links.forBot(caller.bot.id), project);
+    const target = await subject(caller, bot);
+    const link = resolveLink(await remote.links.forBot(target.id), project);
     if (!link.allow.includes("manage")) throw new RemoteError("NOT_ALLOWED", `${linkLabel(link)} doesn't allow creating workspaces.`);
     if (!link.rootPath) throw new RemoteError("NO_WORKSPACE", `${linkLabel(link)} has no project folder.`);
     const handle = await remote.hosts.use(link.serverId, (api) => api.workspaces.create({
@@ -363,11 +367,17 @@ export const createWorkspace = defineTool({
     const snapshot = handle.current() ?? (await handle.refresh().catch(() => null));
     const name = snapshot?.title || snapshot?.name || title || handle.id;
     const now = new Date().toISOString();
-    await remote.links.update(link.id, (current) => ({ workspaces: [...current.workspaces.filter((workspace) => workspace.id !== handle.id), { id: handle.id, name, directory: snapshot?.workspaceDirectory ?? null, branch: snapshot?.branch ?? branch ?? null, notes: purpose ?? "", firstSeenAt: now, lastSeenAt: now, archived: false }].slice(-100) }));
-    // The observer shouldn't report the bot's own workspace as someone else's.
-    await remote.activity.change((state) => { const seen = state.seen[link.id]; if (seen && !seen.workspaces.includes(handle.id)) seen.workspaces.push(handle.id); });
-    await remote.record([{ botId: caller.bot.id, linkId: link.id, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, kind: "workspace_created", workspaceId: handle.id, workspaceName: name, agentId: null, source: "bot", title: `created workspace "${name}"${branch ? ` on branch ${branch}` : ""}`, summary: purpose ?? "", at: now }]);
-    return `Created workspace "${name}" [${handle.id}] in ${linkLabel(link)}${branch ? ` on branch ${branch}` : ""}. Start an agent there with delegate_task (workspace "${name}").`;
+    const created = `Created workspace "${name}" [${handle.id}] in ${linkLabel(link)}${branch ? ` on branch ${branch}` : ""}.`;
+    try {
+      const updated = await remote.links.update(link.id, (current) => ({ workspaces: [...current.workspaces.filter((workspace) => workspace.id !== handle.id), { id: handle.id, name, directory: snapshot?.workspaceDirectory ?? null, branch: snapshot?.branch ?? branch ?? null, notes: purpose ?? "", firstSeenAt: now, lastSeenAt: now, archived: false }].slice(-100) }));
+      if (!updated) return `${created} The project was unlinked before notes could be saved.`;
+      // The observer shouldn't report the bot's own workspace as someone else's.
+      await remote.activity.change((state) => { const seen = state.seen[link.id]; if (seen && !seen.workspaces.includes(handle.id)) seen.workspaces.push(handle.id); });
+      await remote.record([{ botId: target.id, linkId: link.id, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, kind: "workspace_created", workspaceId: handle.id, workspaceName: name, agentId: null, source: "bot", title: `created workspace "${name}"${branch ? ` on branch ${branch}` : ""}`, summary: foldText(redactSecrets(purpose ?? ""), 800), at: now }]);
+    } catch (error) {
+      return `${created} Local records may be incomplete: ${redactSecrets(String(error))}. Do not recreate it.`;
+    }
+    return created;
   },
 });
 
@@ -400,7 +410,7 @@ export const fleetOverview = defineTool({
 
 export const createProject = defineTool({
   name: "create_project",
-  description: "Fleet admins: create a Paseo project on any host from a folder (opening its first workspace), and optionally link it to a bot. If the folder doesn't exist and bootstrap is set, a setup agent creates it (and clones clone_url) first; call create_project again after its report says done.",
+  description: "Fleet admins: create a Paseo project on any host from a folder (opening its first workspace), and optionally link it to a bot. If the folder doesn't exist and bootstrap is set, a setup agent creates it (and clones clone_url) first; call create_project again after its report confirms success.",
   input: z.object({
     host: z.string().min(1).max(100).describe("Host label or server id."),
     path: z.string().min(1).max(1000).describe("Absolute folder on that host."),
@@ -413,24 +423,15 @@ export const createProject = defineTool({
   available: fleetAdmin,
   async run(args, caller) {
     const remote = services(caller);
-    const entries = await remote.hosts.list();
-    const key = args.host.trim().toLowerCase();
-    const entry = entries.find((candidate) => candidate.serverId === args.host.trim() || candidate.label.toLowerCase() === key);
-    if (!entry) throw new RemoteError("HOST_OFFLINE", `No host "${args.host}". Hosts: ${entries.map((candidate) => candidate.label).join(", ")}.`);
-    if (!args.path.startsWith("/") && !args.path.startsWith("~")) throw new RemoteError("INVALID", "Give an absolute folder path.");
+    if (!args.path.startsWith("/")) throw new RemoteError("INVALID", "Give an absolute folder path.");
+    if (args.clone_url?.startsWith("-") || (args.clone_url && redactSecrets(args.clone_url) !== args.clone_url)) throw new RemoteError("INVALID", "Give a repository URL without embedded credentials or command options.");
+    const entry = resolveHost(await remote.hosts.list(), args.host);
+    const bot = args.link_to ? await subject(caller, args.link_to) : null;
+    let handle;
     try {
       // open() is idempotent: calling again (after a bootstrap, or to link it) returns the folder's workspace
       // instead of adding another, and it fails with "Directory not found" when the folder is missing.
-      const handle = await remote.hosts.use(entry.serverId, (api) => api.workspaces.open(args.path));
-      const snapshot = handle.current() ?? (await handle.refresh().catch(() => null));
-      const projectId = snapshot?.projectId ?? handle.projectId;
-      const lines = [`Project ${snapshot?.projectDisplayName ?? args.path} on ${entry.label}${projectId ? ` (ref ${entry.serverId}:${projectId})` : ""} is open with workspace "${snapshot?.title || snapshot?.name || handle.id}".`];
-      if (args.link_to && projectId) {
-        const bot = await subject(caller, args.link_to);
-        const result = await remote.link(bot, [{ ref: `${entry.serverId}:${projectId}`, ...(args.env ? { env: args.env } : {}), ...(args.purpose ? { purpose: args.purpose } : {}) }]);
-        lines.push(result.linked.length ? `Linked it to ${bot.name} as ${linkLabel(result.linked[0]!)}.` : `Couldn't link it to ${bot.name}: ${result.errors.join("; ")}`);
-      }
-      return lines.join(" ");
+      handle = await remote.hosts.use(entry.serverId, (api) => api.workspaces.open(args.path));
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
       if (!/directory_not_found|directory not found|does not exist or is not a directory/i.test(text)) throw error;
@@ -442,8 +443,22 @@ export const createProject = defineTool({
       const commands = [`$ mkdir -p '${args.path.replace(/'/g, "'\\''")}'`, ...(args.clone_url ? [`$ git clone '${args.clone_url.replace(/'/g, "'\\''")}' '${args.path.replace(/'/g, "'\\''")}'`] : [])];
       const task = `Prepare a project folder on this machine. Run exactly these shell commands, then report whether they succeeded and list the folder's top-level files:\n${commands.join("\n")}`;
       const result = await startDispatch(remote, { bot: caller.bot, chatId: caller.agentId }, { link: null, serverId: entry.serverId, hostLabel: entry.label, projectName: args.path.split("/").pop() || "setup", env: "", workspace: { id: setup.id, name: setup.name }, maxConcurrent: 4, purpose: "bootstrap" }, { task, title: `Set up ${args.path}`, requestKey: `bootstrap:${entry.serverId}:${args.path}:${args.clone_url ?? ""}` });
-      return `${args.path} didn't exist on ${entry.label}, so a setup agent is creating it${args.clone_url ? ` and cloning ${args.clone_url}` : ""} (dispatch ${result.row.id}). When its report says done, call create_project again with the same host and path${args.link_to ? " and link_to" : ""}.`;
+      const status = `Project setup agent dispatch ${result.row.id} for ${args.path} on ${entry.label}: ${result.row.state}.`;
+      if (result.note === "AGENT_ID_UNSAVED") return `${status} Agent ${result.row.agentId} started, but saving its id failed. Do not resend. Wait for reconciliation.`;
+      if (result.note === "OUTCOME_UNKNOWN" || ["unknown", "pending"].includes(result.row.state)) return `${status} Creation is unconfirmed. Wait for reconciliation or use check_agent.`;
+      if (result.reused) return `${status} No new setup agent was started. Check its report with check_agent before proceeding.`;
+      return `${status} After its report confirms success, call create_project again with the same host and path${args.link_to ? " and link_to" : ""}.`;
     }
+    const snapshot = handle.current() ?? (await handle.refresh().catch(() => null));
+    const projectId = snapshot?.projectId ?? handle.projectId;
+    const lines = [`Project ${snapshot?.projectDisplayName ?? args.path} on ${entry.label}${projectId ? ` (ref ${entry.serverId}:${projectId})` : ""} is open with workspace "${snapshot?.title || snapshot?.name || handle.id}".`];
+    if (bot && projectId) {
+      const result = await remote.link(bot, [{ ref: `${entry.serverId}:${projectId}`, ...(args.env ? { env: args.env } : {}), ...(args.purpose ? { purpose: args.purpose } : {}) }], { canGrant: fleetAdmin(caller) });
+      if (result.linked.length) lines.push(`Linked it to ${bot.name} as ${linkLabel(result.linked[0]!)}.`, ...result.errors);
+      else lines.push(`Couldn't link it to ${bot.name}: ${result.errors.join("; ")}`);
+    }
+    if (bot && !projectId) lines.push(`Could not link to ${bot.name}: no project id was returned.`);
+    return lines.join(" ");
   },
 });
 
