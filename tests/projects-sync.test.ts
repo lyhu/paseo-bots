@@ -50,6 +50,16 @@ function setup() {
   return { host, human, other, list };
 }
 
+it("distinguishes panel links and removals from fleet-admin bot operations with the same grants", async () => {
+  setup();
+  for (const source of ["panel", "bot"] as const) {
+    const actor = { canGrant: true, ...(source === "panel" ? { source } : {}) };
+    const { linked: [link] } = await remote.link(bot, [{ ref }], actor);
+    await remote.unlink(bot, link!.id, false, actor);
+    expect((await remote.activity.forBot(bot.id)).slice(-2)).toMatchObject([{ kind: "linked", source }, { kind: "unlinked", source }]);
+  }
+});
+
 it("finds an existing chat's fast next turn on page two exactly once, ignoring other bots", async () => {
   const { human, other } = setup();
   await remote.link(bot, [{ ref }]);

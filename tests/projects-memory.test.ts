@@ -115,7 +115,10 @@ describe("generated project memory", () => {
     const day = localDay(new Date(NOW));
     const chat = '- 09:00 · from chat "project" · ordinary reply';
     await appendDailyLog(botId, chat, new Date(NOW));
-    await logActivity([event]);
+    const panel = ActivitySchema.parse({ ...event, source: "panel", kind: "linked", title: "private-link" });
+    await logActivity([event, panel]);
+    expect(projectsTopic({ botName: bot.name, links: [link], activity: [panel] })).toContain("user via panel · private-link");
+    expect((await readLogDay(botId, day)).text).toContain("user via panel · private-link");
     await appendDailyLog(botId, '- 12:34 · project "multi\nline" · your agent · private-report', new Date(NOW));
     await appendDailyLog(botId, chat, new Date(NOW));
     const { json } = await exportBot({ bot, includeMemory: true }, EMPTY_LIBRARY);
