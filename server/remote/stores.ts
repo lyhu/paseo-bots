@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import { ActivitySchema, DispatchSchema, ProjectLinkSchema, isActiveDispatch, type Activity, type Dispatch, type ProjectLink } from "../../shared/projects";
+import { canRecoverLost } from "./states";
 import { pluginDataPath } from "../bot-home";
 import { DocumentStore, readJsonDocument, writeJsonDocument } from "../document-store";
 
@@ -72,17 +73,17 @@ export class LinkStore {
    * Pass a function to build the fields from the link as it is inside the write (null when new),
    * so a concurrent change (notes saved, workspaces observed) isn't overwritten by a stale copy.
    */
-  upsert(input: LinkInput | ((previous: ProjectLink | null) => LinkInput), now = new Date().toISOString(), canGrant = false): Promise<{ link: ProjectLink; created: boolean }> {
+  upsert(input: LinkInput | ((previous: ProjectLink | null, links: readonly ProjectLink[]) => LinkInput), now = new Date().toISOString(), canGrant = false): Promise<{ link: ProjectLink; created: boolean }> {
     return this.change((links) => {
       const probe = typeof input === "function" ? null : input;
       const find = (fields: LinkInput) => links.findIndex((link) => link.id === fields.id || (link.botId === fields.botId && link.serverId === fields.serverId && link.projectId === fields.projectId));
       let index = probe ? find(probe) : -1;
       let fields = probe;
       if (!fields) {
-        const build = input as (previous: ProjectLink | null) => LinkInput;
-        const draft = build(null);
+        const build = input as (previous: ProjectLink | null, links: readonly ProjectLink[]) => LinkInput;
+        const draft = build(null, links);
         index = find(draft);
-        fields = index >= 0 ? build(links[index]!) : draft;
+        fields = index >= 0 ? build(links[index]!, links) : draft;
       }
       if (index >= 0) {
         const previous = links[index]!;
@@ -122,10 +123,11 @@ export class LinkStore {
     });
   }
 
-  remove(id: string): Promise<ProjectLink | null> {
+  remove(id: string, check: (link: ProjectLink) => void): Promise<ProjectLink | null> {
     return this.change((links) => {
       const index = links.findIndex((link) => link.id === id);
       if (index < 0) return null;
+      check(links[index]!);
       return links.splice(index, 1)[0]!;
     });
   }
@@ -172,10 +174,10 @@ export class DispatchStore {
   }
 }
 
-/** Never evict a running job or an undelivered report to make room for history. */
+/** Never evict a running job, recoverable lost create or undelivered report to make room for history. */
 export function trimDispatches(list: Dispatch[], now = Date.now()): Dispatch[] {
   const month = 30 * 24 * 3_600_000;
-  const required = (row: Dispatch) => isActiveDispatch(row.state) || row.notices.some((notice) => !notice.sent && !notice.orphaned);
+  const required = (row: Dispatch) => isActiveDispatch(row.state) || canRecoverLost(row, now) || row.notices.some((notice) => !notice.sent && !notice.orphaned);
   const kept = list.filter((row) => required(row) || now - Date.parse(row.updatedAt) < month);
   let bytes = Buffer.byteLength(JSON.stringify({ version: 1, dispatches: kept }, null, 2));
   if (kept.length <= MAX_DISPATCHES && bytes <= LIMIT) return kept;

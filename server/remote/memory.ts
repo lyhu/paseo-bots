@@ -46,12 +46,16 @@ function byProject(links: readonly ProjectLink[]): [string, ProjectLink[]][] {
   return [...groups.entries()].map(([key, group]) => [key, group.sort((a, b) => rank(a) - rank(b) || a.hostLabel.localeCompare(b.hostLabel))] as [string, ProjectLink[]]);
 }
 
+function activitySource(entry: Activity, botLabel: string): string {
+  return entry.source === "panel" ? "user via panel" : entry.source === "bot" ? botLabel : "direct";
+}
+
 export function activityLine(entry: Activity, now?: Date): string {
   const when = now ? ago(entry.at, now) : localTime(new Date(entry.at));
   const where = `${entry.projectName || "project"}@${entry.env || entry.hostLabel || "host"}`;
   const ws = entry.workspaceName ? ` · workspace "${entry.workspaceName}"` : "";
   const what = entry.summary ? `${entry.title}: ${entry.summary}` : entry.title;
-  return projectLine(`- ${when} · ${where}${ws} · ${entry.source === "bot" ? "you" : "direct"} · ${projectLine(what, 300)}`);
+  return projectLine(`- ${when} · ${where}${ws} · ${activitySource(entry, "you")} · ${projectLine(what, 300)}`);
 }
 
 /** The "Projects" section of a bot's system prompt; null when it has nothing to say. */
@@ -155,7 +159,7 @@ export async function cleanProjectsTopic(botId: string): Promise<boolean> {
 export function projectLogLine(entry: Activity): string {
   const where = projectLine(linkLabel(entry), 200).replace(/"/g, "'");
   const what = entry.summary ? `${entry.title}: ${entry.summary}` : entry.title;
-  return `- ${localTime(new Date(entry.at))} · project "${where}" · ${entry.source === "bot" ? "your agent" : "direct"} · ${projectLine(what, 400)}`;
+  return `- ${localTime(new Date(entry.at))} · project "${where}" · ${activitySource(entry, "your agent")} · ${projectLine(what, 400)}`;
 }
 
 export async function logActivity(entries: readonly Activity[]): Promise<void> {

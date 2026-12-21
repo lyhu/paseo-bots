@@ -1,6 +1,6 @@
 import { foldText, redactSecrets } from "../../shared/activity";
 import { isBotLocal, type Bot } from "../../shared/bot";
-import { groupName, isActiveDispatch, linkLabel, projectGroup, type Activity, type LinkAction, type LinkDefaults, type ProjectLink } from "../../shared/projects";
+import { LINK_ACTIONS, groupName, isActiveDispatch, linkLabel, projectGroup, type Activity, type LinkAction, type LinkDefaults, type ProjectLink } from "../../shared/projects";
 import type { BotsHost } from "../host";
 import { candidatesOf, discoverProjects, parseCandidateRef, readHostProjects, resolveHost, type DiscoveryResult } from "./discovery";
 import { RemoteError, RemoteHosts } from "./hosts";
@@ -13,6 +13,8 @@ import { RemoteWatcher, type WatcherOptions } from "./watcher";
 // ledger with its watcher, the activity observer, and the memory they feed.
 // BotsHost carries it (attachRemote/requireRemote) so tools and RPCs reach it
 // without changing the relay.
+
+type LinkOptions = { canGrant?: boolean; source?: "bot" | "panel" };
 
 export interface LinkRequest {
   ref: string;
@@ -158,7 +160,7 @@ export class RemoteServices {
   }
 
   /** Links project copies (refs "serverId:projectId") to a bot after checking them on their hosts. */
-  async link(bot: Bot, requests: LinkRequest[], options: { canGrant?: boolean } = {}): Promise<{ linked: ProjectLink[]; created: number; errors: string[]; warnings: string[] }> {
+  async link(bot: Bot, requests: LinkRequest[], options: LinkOptions = {}): Promise<{ linked: ProjectLink[]; created: number; errors: string[]; warnings: string[] }> {
     const linked: ProjectLink[] = [];
     const errors: string[] = [];
     const warnings: string[] = [];
@@ -180,9 +182,12 @@ export class RemoteServices {
         // Another copy of the same project already linked: reuse its name so they read shop@dev, shop@prod.
         const sameProject = mine.find((link) => projectGroup(link) === projectGroup(candidate));
         // A copy another bot already leads: without the user or a fleet admin, a second bot only gets to read it.
-        const leaders = [...new Set(all.filter((link) => link.botId !== bot.id && link.serverId === entry.serverId && link.projectId === candidate.projectId).map((link) => botNames.get(link.botId) ?? link.botId))];
+        let leaders: string[] = [];
         let readOnly = false;
-        const result = await this.links.upsert((previous) => {
+        const result = await this.links.upsert((previous, links) => {
+          if (!previous && !options.canGrant) {
+            leaders = [...new Set(links.filter((link) => link.botId !== bot.id && link.serverId === entry.serverId && link.projectId === candidate.projectId).map((link) => botNames.get(link.botId) ?? link.botId))];
+          }
           readOnly = !previous && leaders.length > 0 && !options.canGrant;
           if (previous && !options.canGrant) guardDefaults(previous, request);
           const allow = readOnly ? [] : request.allow ?? previous?.allow ?? (["dispatch", "manage"] as LinkAction[]);
@@ -214,7 +219,7 @@ export class RemoteServices {
           await this.observer.baseline(result.link, entry.self).catch((error) => {
             errors.push(`${request.ref}: linked, but couldn't establish the activity baseline. Will retry on the next scan. ${redactSecrets(String(error))}`);
           });
-          await this.record([{ botId: bot.id, linkId: result.link.id, serverId: entry.serverId, hostLabel: entry.label, projectName: result.link.projectName, env: result.link.env, kind: "linked", workspaceId: null, workspaceName: null, agentId: null, source: "bot", title: `linked ${linkLabel(result.link)} on host ${entry.label}`, summary: result.link.rootPath ?? "", at: now }])
+          await this.record([{ botId: bot.id, linkId: result.link.id, serverId: entry.serverId, hostLabel: entry.label, projectName: result.link.projectName, env: result.link.env, kind: "linked", workspaceId: null, workspaceName: null, agentId: null, source: options.source ?? "bot", title: `linked ${linkLabel(result.link)} on host ${entry.label}`, summary: result.link.rootPath ?? "", at: now }])
             .catch((error) => errors.push(`${request.ref}: linked, but the activity log could not be saved. ${redactSecrets(String(error))}`));
         }
       } catch (error) {
@@ -225,17 +230,24 @@ export class RemoteServices {
     return { linked, created, errors, warnings };
   }
 
-  async unlink(bot: Bot, linkId: string, force = false): Promise<ProjectLink> {
+  async unlink(bot: Bot, linkId: string, force = false, options: LinkOptions = {}): Promise<ProjectLink> {
     const link = await this.links.get(linkId);
     if (!link || link.botId !== bot.id) throw new RemoteError("NOT_LINKED", `No link ${linkId} for ${bot.name}.`);
+    const canGrant = options.canGrant ?? bot.fleetAdmin === true;
     const active = (await this.dispatches.all()).filter((row) => row.linkId === linkId && isActiveDispatch(row.state)).length;
-    if (active && !force) throw new RemoteError("ACTIVE_AGENTS", `${active} agent(s) are still active in ${linkLabel(link)}. Stop them first, or unlink with force.`);
-    await this.links.remove(linkId);
+    if (active && !(force && canGrant)) throw new RemoteError("ACTIVE_AGENTS", `${active} agent(s) are still active in ${linkLabel(link)}. Stop them first.`);
+    const removed = await this.links.remove(linkId, (current) => {
+      // Re-linking would discard pins and restore the default limit, even when both actions are allowed.
+      if (!canGrant && (!LINK_ACTIONS.every((action) => current.allow.includes(action)) || current.maxConcurrentAgents !== 3 || current.defaults.provider || current.defaults.model)) {
+        throw new RemoteError("NOT_ALLOWED", "Only a fleet admin or the user can remove a restricted project link.");
+      }
+    });
+    if (!removed) throw new RemoteError("NOT_LINKED", `No link ${linkId} for ${bot.name}.`);
     if (!(await this.links.forBot(bot.id)).length) {
       await cleanProjectsTopic(bot.id).catch((error) => console.error("paseo-bots: couldn't clean project memory", error));
     }
     await this.activity.change((state) => { delete state.seen[linkId]; });
-    await this.record([{ botId: bot.id, linkId: null, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, kind: "unlinked", workspaceId: null, workspaceName: null, agentId: null, source: "bot", title: `unlinked ${linkLabel(link)}`, summary: "", at: new Date().toISOString() }]);
+    await this.record([{ botId: bot.id, linkId: null, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, kind: "unlinked", workspaceId: null, workspaceName: null, agentId: null, source: options.source ?? "bot", title: `unlinked ${linkLabel(link)}`, summary: "", at: new Date().toISOString() }]);
     return link;
   }
 
