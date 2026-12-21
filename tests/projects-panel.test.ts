@@ -55,7 +55,7 @@ describe("project panel RPCs", () => {
     const unlink = vi.fn().mockRejectedValue(new Error("Active agents"));
     const remove = handlers([], unlink).get(projectsUnlinkRpc.name)!;
     await expect(remove(projectsUnlinkRpc.input.parse({ id: link.id, force: true }))).rejects.toThrow("Active agents");
-    expect(unlink).toHaveBeenCalledWith(expect.objectContaining({ id: link.botId }), link.id);
+    expect(unlink).toHaveBeenCalledWith(expect.objectContaining({ id: link.botId }), link.id, false, { canGrant: true, source: "panel" });
   });
 
   it("checks only edited fields against their opening values inside the update", async () => {
@@ -93,6 +93,6 @@ describe("project panel RPCs", () => {
     const linkFn = vi.fn(async () => ({ linked: [link], created: 1, errors: [], warnings: [] }));
     const calls = handlers([], vi.fn(), makeBot(), { link: linkFn });
     await expect(calls.get(projectsLinkRpc.name)!(projectsLinkRpc.input.parse({ botId: link.botId, refs: [{ ref: "host:project" }] }))).resolves.toEqual({ linked: [link], errors: [] });
-    expect(linkFn).toHaveBeenCalledWith(expect.objectContaining({ id: "bot-1" }), [{ ref: "host:project" }], { canGrant: true });
+    expect(linkFn).toHaveBeenCalledWith(expect.objectContaining({ id: "bot-1" }), [{ ref: "host:project" }], { canGrant: true, source: "panel" });
   });
 });

@@ -45,7 +45,7 @@ export function registerProjects(server: PluginServerContext, { host, attach }: 
     attach(context);
     const bot = await localBot(botId);
     // The user links from the panel: they may grant what they like, even on a copy another bot leads.
-    const result = await host.requireRemote().link(bot, refs, { canGrant: true });
+    const result = await host.requireRemote().link(bot, refs, { canGrant: true, source: "panel" });
     return { linked: result.linked, errors: result.errors };
   });
 
@@ -78,7 +78,7 @@ export function registerProjects(server: PluginServerContext, { host, attach }: 
     const remote = host.requireRemote();
     const link = await remote.links.get(id);
     if (!link) return { ok: true };
-    await remote.unlink(await localBot(link.botId), id);
+    await remote.unlink(await localBot(link.botId), id, false, { canGrant: true, source: "panel" });
     remote.touch(link.botId);
     return { ok: true };
   });

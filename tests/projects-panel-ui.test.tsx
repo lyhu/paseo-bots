@@ -2,7 +2,7 @@ import { act, create } from "react-test-renderer";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProjectsSection } from "../client/panel/ProjectsSection";
-import { DispatchSchema, ProjectLinkSchema, type Dispatch } from "../shared/projects";
+import { ActivitySchema, type Activity, DispatchSchema, ProjectLinkSchema, type Dispatch } from "../shared/projects";
 import { projectsUnlinkRpc, projectsUpdateRpc } from "../shared/rpc";
 import { makeBot, NOW } from "./helpers";
 
@@ -36,7 +36,7 @@ const dispatch = DispatchSchema.parse({
   id: "dsp_0000000000000001", botId: link.botId, idempotencyKey: "", digest: "", chatId: "chat", linkId: link.id,
   serverId: "host", workspaceId: "ws", agentId: "agent", title: "Build", state: "running", createdAt: NOW, updatedAt: NOW,
 });
-const list = { data: { links: [link], dispatches: [] as Dispatch[] }, error: null as Error | null, refetch: vi.fn() };
+const list = { data: { links: [link], dispatches: [] as Dispatch[], activity: [] as Activity[] }, error: null as Error | null, refetch: vi.fn() };
 const discovery = { error: new Error("Search failed"), refetch: vi.fn() };
 const panel = () => <ProjectsSection {...{ colors: {}, bot: makeBot() } as Parameters<typeof ProjectsSection>[0]} />;
 let root: ReturnType<typeof create>;
@@ -46,9 +46,15 @@ const press = async (label: string) => act(async () => { control(label).props.on
 beforeEach(() => {
   vi.clearAllMocks();
   list.error = null;
-  list.data = { links: [link], dispatches: [] };
+  list.data = { links: [link], dispatches: [], activity: [] };
 });
 afterEach(async () => { await act(async () => root.unmount()); });
+
+it("shows the panel as the source of manual links", async () => {
+  list.data.activity = [ActivitySchema.parse({ id: "a", botId: link.botId, linkId: link.id, serverId: link.serverId, kind: "linked", source: "panel", at: NOW })];
+  await act(async () => { root = create(panel()); });
+  expect(root.root.findAll((node) => typeof node.props.children === "string" && node.props.children.includes("by the user in the panel"))).toHaveLength(1);
+});
 
 it("saves only edits against their opening values after a background refresh", async () => {
   await act(async () => { root = create(panel()); });
@@ -70,6 +76,15 @@ it("blocks unlink while an agent is active, then asks the server to recheck with
   await act(async () => root.update(panel()));
   await press("Unlink");
   expect(unlink).toHaveBeenCalledWith({ id: link.id });
+});
+
+it("identifies the dispatch and approval request even when their titles repeat", async () => {
+  list.data.dispatches = [{ ...dispatch, state: "needs_input", pendingPermission: { title: "Approve", id: "req-2" } }];
+  await act(async () => { root = create(panel()); });
+  await press("Build");
+  const detail = root.root.findByType("ModalContent" as never);
+  expect(detail.findByType("Text" as never).props.children).toContain(dispatch.id);
+  expect(detail.findByType("Alert" as never).props.description).toBe("Approve [request req-2]");
 });
 
 it("shows the full reply, failure reason and orphan report on opening an agent", async () => {

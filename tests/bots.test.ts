@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { botToolsPrompt } from "../shared/bot-tools";
 import { buildAgentConfig, EMPTY_LIBRARY } from "../shared/bot";
 import { fakeHost, makeBot } from "./helpers";
 import { ASKED_BY_LABEL, ASKED_IN_LABEL, HANDOFF_REQUEST_METADATA } from "../shared/handoff";
@@ -54,6 +55,19 @@ function fakePaseo(chats: Record<string, FakeChat>, append = vi.fn(async (_input
 }
 
 describe("asking other bots", () => {
+  it("keeps remote collection updates enabled and warns when manual follow-up is required", async () => {
+    expect(botToolsPrompt(true)).toContain("notify: true");
+    expect(botToolsPrompt(false)).not.toContain("notify: true");
+    const { askBot } = await import("../server/tools/bots");
+    const scout = makeBot({ id: "scout" });
+    const host = fakeHost([scout, makeBot({ id: "ops", name: "Ops" })]);
+    host.attach(fakePaseo({ "chat-new": { status: "running", labels: {}, pendingPermissions: [{ id: "p1" }] } }));
+    const caller = { bot: scout, agentId: "caller", host, relay: null as never };
+    const answer = await askBot.run({ bot: "ops", message: "Collect facts", notify: false }, caller);
+    expect(answer).toContain("waiting for the user");
+    expect(answer).toContain("No completion update");
+  });
+
   it("frames the request and returns the other bot's answer", async () => {
     const { askBot, askPrompt, ASKED_BY_LABEL } = await import("../server/tools/bots");
     const scout = makeBot({ id: "bot-scout", name: "Scout" });
