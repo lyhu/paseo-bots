@@ -4,7 +4,7 @@ import { readChatReply } from "../chat-inspection";
 import type { BotsHost } from "../host";
 import type { PaseoApi } from "../paseo";
 import { classifyRemoteError, type RemoteHosts } from "./hosts";
-import { nextState, reportable, withReport, type AgentView, type Observation } from "./states";
+import { nextState, recoverLost, reportable, withReport, type AgentView, type Observation } from "./states";
 import type { DispatchStore } from "./stores";
 
 // Keeps the dispatch ledger in step with the hosts and tells the bot chat what
@@ -42,6 +42,7 @@ export class RemoteWatcher {
   private timer: ReturnType<typeof setInterval> | null = null;
   private detach: (() => void) | null = null;
   private stopped = false;
+  private nextLostScan = 0;
   private ticking: Promise<void> | null = null;
   private readonly reconcileMs: number;
   private readonly waitMs: number;
@@ -200,7 +201,17 @@ export class RemoteWatcher {
   private async reconcile(): Promise<void> {
     if (this.stopped || !this.deps.host.paseo) return;
     const rows = await this.deps.dispatches.all();
-    const watched = rows.filter((row) => isActiveDispatch(row.state));
+    // A timed-out create has no live promise after restart. Probe its label once a
+    // minute for a day after the lost report, without occupying a concurrency slot.
+    const now = Date.now();
+    const scanLost = now >= this.nextLostScan;
+    const watched = rows.filter((row) => {
+      if (isActiveDispatch(row.state)) return true;
+      if (!scanLost || row.state !== "lost" || row.agentId) return false;
+      const lostAt = row.notices.find((notice) => notice.state === "lost")?.at ?? row.updatedAt;
+      return now - Date.parse(lostAt) < 24 * 60 * 60_000;
+    });
+    if (watched.some((row) => row.state === "lost")) this.nextLostScan = now + 60_000;
     if (watched.length > 0) {
       const entries = await this.deps.hosts.list();
       const self = await this.deps.hosts.selfServerId();
@@ -244,11 +255,17 @@ export class RemoteWatcher {
             ? (await api.agents.ref(row.agentId).refresh())?.agent as AgentView | undefined
             : (await api.agents.list({ filter: { labels: { [ORIGIN_LABEL]: self, [DISPATCH_LABEL]: row.id }, includeArchived: true, includeBackground: true } })).entries[0]?.agent as AgentView | undefined;
           if (!agent) {
-            await this.apply(row.id, { kind: "missing" });
+            if (row.state !== "lost") await this.apply(row.id, { kind: "missing" });
             return;
           }
           if (!row.agentId && agent.id) {
-            await this.deps.dispatches.patch(row.id, (current) => ({ ...current, agentId: agent.id!, state: current.state === "pending" || current.state === "unknown" ? "dispatched" : current.state, misses: 0 }));
+            const agentId = agent.id;
+            await this.deps.dispatches.patch(row.id, (current) => {
+              if (current.agentId) return null;
+              if (current.state === "lost") return recoverLost(current, agentId, new Date().toISOString());
+              if (!isActiveDispatch(current.state)) return null;
+              return { ...current, agentId, state: "dispatched", misses: 0 };
+            });
           }
           const agentId = row.agentId ?? agent.id ?? null;
           const idle = (agent.status ?? "idle") === "idle" && !agent.archivedAt && !(agent.pendingPermissions?.length);

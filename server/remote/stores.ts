@@ -72,17 +72,17 @@ export class LinkStore {
    * Pass a function to build the fields from the link as it is inside the write (null when new),
    * so a concurrent change (notes saved, workspaces observed) isn't overwritten by a stale copy.
    */
-  upsert(input: LinkInput | ((previous: ProjectLink | null) => LinkInput), now = new Date().toISOString(), canGrant = false): Promise<{ link: ProjectLink; created: boolean }> {
+  upsert(input: LinkInput | ((previous: ProjectLink | null, links: readonly ProjectLink[]) => LinkInput), now = new Date().toISOString(), canGrant = false): Promise<{ link: ProjectLink; created: boolean }> {
     return this.change((links) => {
       const probe = typeof input === "function" ? null : input;
       const find = (fields: LinkInput) => links.findIndex((link) => link.id === fields.id || (link.botId === fields.botId && link.serverId === fields.serverId && link.projectId === fields.projectId));
       let index = probe ? find(probe) : -1;
       let fields = probe;
       if (!fields) {
-        const build = input as (previous: ProjectLink | null) => LinkInput;
-        const draft = build(null);
+        const build = input as (previous: ProjectLink | null, links: readonly ProjectLink[]) => LinkInput;
+        const draft = build(null, links);
         index = find(draft);
-        fields = index >= 0 ? build(links[index]!) : draft;
+        fields = index >= 0 ? build(links[index]!, links) : draft;
       }
       if (index >= 0) {
         const previous = links[index]!;
@@ -122,10 +122,11 @@ export class LinkStore {
     });
   }
 
-  remove(id: string): Promise<ProjectLink | null> {
+  remove(id: string, check: (link: ProjectLink) => void): Promise<ProjectLink | null> {
     return this.change((links) => {
       const index = links.findIndex((link) => link.id === id);
       if (index < 0) return null;
+      check(links[index]!);
       return links.splice(index, 1)[0]!;
     });
   }

@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { BOT_LABEL } from "../shared/bot";
 import { DispatchSchema, DISPATCH_LABEL, DISPATCHED_BY_LABEL, ORIGIN_LABEL, PURPOSE_LABEL, groupName, guessEnv, matchScore, projectGroup, type Dispatch, type ProjectCandidate } from "../shared/projects";
 import { bestGroup, findHostWorkspace, groupCandidates, parseCandidateRef } from "../server/remote/discovery";
-import { resolveLink, startDispatch, messageDispatch, stopDispatch } from "../server/remote/dispatch";
+import { resolveProvider, resolveLink, startDispatch, messageDispatch, stopDispatch } from "../server/remote/dispatch";
 import { RemoteError, classifyRemoteError } from "../server/remote/hosts";
 import { RemoteServices } from "../server/remote/index";
 import { memoryFilePath } from "../server/memory";
@@ -43,6 +43,10 @@ class FakeHost {
   /** Git branches in the project folders; like Paseo, a worktree on an existing branch gets a "-1" name. */
   gitBranches = new Set<string>(["main"]);
   /** Hold agent creates / agent lists until released, like a slow host. */
+  reloadIgnored = false;
+  queueBroken = false;
+  refuseWithdraw = false;
+  rejectSend = false;
   createGate: Promise<void> | null = null;
   listGate: Promise<void> | null = null;
   listWaiting = false;
@@ -162,18 +166,19 @@ class FakeHost {
           },
           send: async (text: string, options: unknown) => {
             host.check();
+            if (host.rejectSend) throw new Error("send refused");
             host.sent.push({ agentId, text, options });
             const agent = host.agents.get(agentId);
             if (agent) { agent.status = "running"; agent.lastUserMessageAt = new Date(Date.now() + 1).toISOString(); }
           },
           respondToPermission: async () => { const agent = host.agents.get(agentId)!; agent.pendingPermissions = []; agent.status = "idle"; },
-          reload: async () => { host.agents.get(agentId)!.status = "idle"; },
+          reload: async () => { if (!host.reloadIgnored) host.agents.get(agentId)!.status = "idle"; },
           archive: async () => { host.agents.get(agentId)!.archivedAt = new Date().toISOString(); },
           queue: {
-            list: async () => ({ held: false, items: host.queued.filter((item) => item.agentId === agentId).map((item) => ({ id: item.id, text: item.text, state: "queued" })) }),
+            list: async () => { if (host.queueBroken) throw new Error("queue offline"); return { held: false, items: host.queued.filter((item) => item.agentId === agentId).map((item) => ({ id: item.id, text: item.text, state: "queued" })) }; },
             withdraw: async (id: string) => {
               const index = host.queued.findIndex((item) => item.agentId === agentId && item.id === id);
-              if (index < 0) return { withdrawn: false, reason: "not_found" };
+              if (host.refuseWithdraw || index < 0) return { withdrawn: false, reason: "not_found" };
               return { withdrawn: true, item: host.queued.splice(index, 1)[0] };
             },
           },
@@ -259,6 +264,40 @@ function row(patch: Partial<Dispatch> = {}): Dispatch {
 
 describe("dispatch states", () => {
   const now = "2026-01-01T00:01:00.000Z";
+
+  it("recovers a late agent after restarting from the ledger alone, ignoring expired and stopped rows", async () => {
+    const { services, host, dev, world } = setup();
+    const now = new Date().toISOString();
+    const lost = withReport(row({ state: "lost", agentId: null, updatedAt: now }), "state", now, true);
+    const expired = withReport(row({ id: "dsp_0000000000000001", state: "lost", agentId: null, updatedAt: now }), "state", "2020-01-01T00:00:00.000Z", true);
+    const stopped = row({ id: "dsp_0000000000000002", state: "stopped", agentId: null, updatedAt: now });
+    await services.dispatches.change((rows) => rows.push(lost, expired, stopped));
+    await services.stop();
+    for (const task of [lost, expired, stopped]) {
+      dev.addAgent({ workspaceId: task.workspaceId, labels: { [ORIGIN_LABEL]: world.self.serverId, [DISPATCH_LABEL]: task.id }, reply: "Recovered result" });
+    }
+    const restarted = new RemoteServices(host, { stores: { dispatches: new DispatchStore(join(dir, `dispatches-${counter}.json`)), activity: services.activity, links: services.links } });
+    running.push(restarted);
+    await restarted.watcher.resume();
+    await restarted.watcher.tick();
+    expect(await restarted.dispatches.get(lost.id)).toMatchObject({ state: "done", agentId: expect.any(String) });
+    expect((await restarted.dispatches.get(expired.id))?.agentId).toBeNull();
+    expect((await restarted.dispatches.get(stopped.id))?.agentId).toBeNull();
+    const reports = world.self.sent.filter((item) => item.agentId === lost.chatId);
+    expect(reports).toHaveLength(2);
+    expect(reports[0]!.text).toContain("found on its host after all");
+    expect(reports[1]!.text).toContain("Recovered result");
+  });
+
+  it("reports the actual fallback model and respects model-only link settings", async () => {
+    const api = { providers: { snapshot: async () => ({ entries: [{ provider: "mock", models: [{ id: "base", isDefault: true }, { id: "preferred" }, { id: "hidden", isSelectable: false }] }] }) } } as never;
+    const defaults = { provider: null, model: "preferred", modeId: null };
+    const bot = { ...LEAD, model: null };
+    expect(await resolveProvider(api, {}, { defaults }, bot)).toMatchObject({ model: "preferred" });
+    expect(await resolveProvider(api, { model: "bad" }, { defaults: { ...defaults, provider: "mock" } }, bot)).toMatchObject({ model: "preferred", note: expect.stringContaining("mock/preferred") });
+    expect(await resolveProvider(api, { provider: "mock", model: "hidden" }, null, bot)).toMatchObject({ model: "base", note: expect.stringContaining("mock/base") });
+    expect(await resolveProvider(api, {}, { defaults: { ...defaults, model: "retired" } }, bot)).toMatchObject({ model: "base", note: expect.stringContaining("retired") });
+  });
 
   it("moves on finished turns, permissions, errors and closed agents", () => {
     expect(nextState(row(), { kind: "finished", status: "idle", reply: "ok", error: null, agent: null }, now)).toMatchObject({ state: "done", turns: 1, lastReply: "ok" });
@@ -684,6 +723,61 @@ describe("project tools", () => {
     expect(dev.workspaces).toHaveLength(4);
   });
 
+  it("rejects colliding titles and folder names without dispatching, and requires proof of a main checkout", async () => {
+    const { dev, builder } = callers();
+    dev.addProject("other", "/wt/other", null, ["shop"]);
+    await expect(tool("delegate_task").run({ host: "dev-box", workspace: "shop", task: "x" }, builder)).rejects.toThrow("AMBIGUOUS");
+    expect(dev.creates).toHaveLength(0);
+    expect(findHostWorkspace([{ id: "a", projectDisplayName: "svc", workspaceDirectory: "/wt/fix" }], "svc")).toBeUndefined();
+  });
+
+  it("serializes concurrent worktree creation for the same branch", async () => {
+    const { lead, dev } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    const count = dev.workspaces.length;
+    const create = () => tool("create_workspace").run({ project: "shop@dev", branch: "fix" }, lead);
+    const replies = await Promise.all([create(), create()]);
+    expect(dev.workspaces.length).toBe(count + 1);
+    for (const reply of replies) expect(reply).toContain(dev.workspaces.at(-1)!.id);
+  });
+
+  it("refreshes reused workspace metadata while preserving notes", async () => {
+    const { lead, services } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    const create = (purpose: string) => tool("create_workspace").run({ project: "shop@dev", branch: "fix", purpose }, lead);
+    await create("");
+    const link = resolveLink(await services.links.forBot(LEAD.id), "dev");
+    await services.links.update(link.id, (current) => ({ workspaces: current.workspaces.map((ws) => ws.branch === "fix" ? { ...ws, archived: true, directory: "stale" } : ws) }));
+    await create("first");
+    expect(await create("second")).toContain("update_project_notes");
+    expect((await services.links.get(link.id))!.workspaces.at(-1)).toMatchObject({ archived: false, directory: "/wt/fix", notes: "first" });
+  });
+
+  it("deduplicates cross-chat setup by host and normalized path even if the directory appears", async () => {
+    const { builder, services, prod } = callers();
+    const create = (path: string, agentId: string) => tool("create_project").run({ host: "prod-1", path, bootstrap: true }, { ...builder, agentId });
+    await Promise.all([create("/new/x", "one"), create("/new//./x/", "two")]);
+    expect(prod.creates).toHaveLength(1);
+    const row = (await services.dispatches.all())[0]!;
+    prod.addProject("x", "/new/x", null);
+    expect(await create("/new/x", "three")).toContain(row.id);
+    expect((await services.dispatches.all())[0]!.chatId).toBe(row.chatId);
+  });
+
+  it("does not link an unverified clone left after setup", async () => {
+    const { builder, services, prod } = callers();
+    const args = { host: "prod-1", path: "/missing/new", link_to: OPS.name };
+    await tool("create_project").run({ ...args, bootstrap: true, clone_url: "https://example.com/new.git" }, builder);
+    const row = (await services.dispatches.all())[0]!;
+    prod.finish(row.agentId!, "idle", "clone failed");
+    await until(async () => (await services.dispatches.get(row.id))?.state === "done");
+    const id = prod.addProject("new", args.path, null);
+    await expect(tool("create_project").run(args, builder)).rejects.toThrow("CLONE_UNVERIFIED");
+    expect(await services.links.forBot(OPS.id)).toHaveLength(0);
+    prod.projects.find((project) => project.projectId === id)!.projectKey = "remote:example.com/new";
+    expect(await tool("create_project").run(args, builder)).toContain("Linked it");
+  });
+
   it("returns the workspace already on a branch instead of creating a renamed one, and names the branch Paseo used", async () => {
     const { lead, services, dev } = callers();
     await tool("link_projects").run({ query: "shop" }, lead);
@@ -876,6 +970,51 @@ describe("acceptance review regressions", () => {
     await until(() => chatTexts(world, "Finished after all.").length === 1);
   });
 
+  it("reserves the last slot before waking and rolls back a rejected send", async () => {
+    const { services, dev } = setup();
+    const { link, target } = await linkedShop(services);
+    const ids: string[] = [];
+    for (const task of ["first", "second"]) {
+      const { row } = await startDispatch(services, { bot: LEAD, chatId: "chat-lead" }, target, { task });
+      dev.finish(row.agentId!, "idle", "ok");
+      await until(async () => (await services.dispatches.get(row.id))?.state === "done");
+      ids.push(row.id);
+    }
+    await services.links.update(link.id, () => ({ maxConcurrentAgents: 1 }));
+    dev.rejectSend = true;
+    await expect(messageDispatch(services, LEAD, ids[0]!, "go", "k")).rejects.toThrow("send refused");
+    expect(await services.dispatches.get(ids[0]!)).toMatchObject({ state: "done", followUps: 0 });
+    dev.rejectSend = false;
+    const results = await Promise.allSettled(ids.map((id) => messageDispatch(services, LEAD, id, "go", "k")));
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(dev.sent).toHaveLength(1);
+  });
+
+  it("deduplicates concurrent and later keyed follow-ups and rejects changed text", async () => {
+    const { services, dev } = setup();
+    const { target } = await linkedShop(services);
+    const { row } = await startDispatch(services, { bot: LEAD, chatId: "chat-lead" }, target, { task: "run" });
+    const send = () => messageDispatch(services, LEAD, row.id, "go", "again");
+    await Promise.all([send(), send()]);
+    await messageDispatch(services, LEAD, row.id, "next", "next");
+    expect((await send()).followUps).toBe(2);
+    await expect(messageDispatch(services, LEAD, row.id, "changed", "again")).rejects.toThrow("MESSAGE_KEY_CONFLICT");
+    expect(dev.sent).toHaveLength(2);
+  });
+
+  it.each(["queueBroken", "refuseWithdraw", "reloadIgnored"] as const)("keeps stop retryable on %s", async (fault) => {
+    const { services, dev } = setup();
+    const { target } = await linkedShop(services);
+    const { row } = await startDispatch(services, { bot: LEAD, chatId: "chat-lead" }, target, { task: "run" });
+    dev.queued.push({ agentId: row.agentId!, id: `${row.id}:msg:123`, text: "go" });
+    dev[fault] = true;
+    await expect(stopDispatch(services, LEAD, row.id, true)).rejects.toThrow("STOP_UNCONFIRMED");
+    expect((await services.dispatches.get(row.id))?.state).not.toBe("stopped");
+    expect(dev.agents.get(row.agentId!)?.archivedAt).toBeNull();
+    dev[fault] = false;
+    expect((await stopDispatch(services, LEAD, row.id, false)).state).toBe("stopped");
+  });
+
   it("counts a woken finished agent against the project's limit", async () => {
     const { lead, services, dev } = callers();
     await tool("link_projects").run({ query: "shop" }, lead);
@@ -1024,5 +1163,34 @@ describe("acceptance review regressions", () => {
     const missing = tool("delegate_task").run({ host: prod.label, workspace: "payroll", task: "pwd" }, builder);
     await expect(missing).rejects.toThrow("NO_WORKSPACE");
     await expect(missing).rejects.toThrow("/opt/billing, id w-srv-c-billing-main");
+  });
+});
+
+describe("project ownership transactions", () => {
+  it("grants only one ordinary bot write access when two link the same unowned copy at once", async () => {
+    const { services } = setup();
+    const copy = (await services.discover({ query: "shop" })).candidates[0]!;
+    const ref = `${copy.serverId}:${copy.projectId}`;
+    const results = await Promise.all([LEAD, OPS].map((bot) => services.link(bot, [{ ref }])));
+    expect(results.flatMap((result) => result.errors)).toEqual([]);
+    expect(results.map((result) => result.linked[0]!.allow.length).sort()).toEqual([0, 2]);
+    expect(results.flatMap((result) => result.warnings)).toHaveLength(1);
+  });
+
+  it("keeps limits and pins through ordinary unlink attempts, including force, but allows the builder", async () => {
+    const { services, host } = setup();
+    const copy = (await services.discover({ query: "shop" })).candidates[0]!;
+    const { linked: [link] } = await services.link(LEAD, [{ ref: `${copy.serverId}:${copy.projectId}` }]);
+    const unlink = PROJECT_TOOLS.find((entry) => entry.name === "unlink_project")!;
+    const caller = (bot: typeof LEAD) => ({ bot, agentId: "chat", host: Object.assign(Object.create(null), host, { requireRemote: () => services }) as never, relay: null as never });
+    for (const [limit, provider, model] of [[1, null, null], [3, "mock", null], [3, null, "mock-1"]] as const) {
+      const saved = await services.links.update(link!.id, () => ({ notes: "keep me", maxConcurrentAgents: limit, defaults: { provider, model, modeId: null } }));
+      for (const force of [false, true]) {
+        await expect(unlink.run({ project: link!.id, force }, caller(LEAD))).rejects.toThrow("NOT_ALLOWED");
+        expect(await services.links.get(link!.id)).toEqual(saved);
+      }
+    }
+    await unlink.run({ project: link!.id, bot: LEAD.id }, caller(BUILDER));
+    expect(await services.links.get(link!.id)).toBeNull();
   });
 });

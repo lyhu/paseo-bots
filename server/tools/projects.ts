@@ -164,15 +164,14 @@ export const linkProjects = defineTool({
 
 export const unlinkProject = defineTool({
   name: "unlink_project",
-  description: "Remove one of your project links (a fleet admin can remove another bot's). Refuses while agents you started there are still active unless force is set.",
+  description: "Remove one of your project links (a fleet admin can remove another bot's). Only fleet admins may force removal while agents are active or remove links with restricted permissions, non-default agent limits or pinned providers/models.",
   input: z.object({ project: z.string().min(1).max(100).describe("Link id or name@env."), force: z.boolean().optional(), bot: z.string().max(100).optional() }),
   available: local,
   async run({ project, force = false, bot: ref }, caller) {
     const target = await subject(caller, ref);
     const remote = services(caller);
     const link = resolveLink(await remote.links.forBot(target.id), project);
-    if (!fleetAdmin(caller) && !LINK_ACTIONS.every((action) => link.allow.includes(action))) throw new RemoteError("NOT_ALLOWED", "Only a fleet admin or the user can remove a restricted project link.");
-    await remote.unlink(target, link.id, force);
+    await remote.unlink(target, link.id, force, fleetAdmin(caller));
     return `Unlinked ${linkLabel(link)} (${link.id}). Its notes were removed with it.`;
   },
 });

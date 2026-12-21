@@ -85,17 +85,24 @@ export async function resolveProvider(api: PaseoApi, wanted: { provider?: string
     if (!chosen) throw new RemoteError("NO_PROVIDER", "That host has no agent provider with models.");
     notes.push(`Used provider ${chosen.provider}: ${order.join(", ") || "the default"} isn't available on that host.`);
   }
-  // A model asked for without a provider only applies when the chosen provider offers it.
-  let wantedModel = wanted.model || null;
-  if (wantedModel && !wanted.provider && !chosen.models?.some((entry) => entry.id === wantedModel)) {
-    notes.push(`Model ${wantedModel} isn't offered by ${chosen.provider} there; used its default.`);
-    wantedModel = null;
+  const models = chosen.models ?? [];
+  const preferences = [
+    wanted.model,
+    !link?.defaults.provider || link.defaults.provider === chosen.provider ? link?.defaults.model : null,
+    bot.provider === chosen.provider ? bot.model : null,
+  ];
+  const skipped = new Set<string>();
+  let model = defaultModelId(models);
+  for (const candidate of preferences) {
+    if (!candidate) continue;
+    if (models.some((entry) => entry.id === candidate && entry.isSelectable !== false)) {
+      model = candidate;
+      break;
+    }
+    skipped.add(candidate);
   }
-  const model = wantedModel
-    ?? (link?.defaults.provider === chosen.provider ? link.defaults.model : null)
-    ?? (bot.provider === chosen.provider ? bot.model : null)
-    ?? defaultModelId(chosen.models ?? []);
   if (!model) throw new RemoteError("NO_PROVIDER", `${chosen.provider} has no models on that host.`);
+  for (const id of skipped) notes.push(`Model ${id} isn't offered by ${chosen.provider} there; used ${chosen.provider}/${model}.`);
   return { provider: chosen.provider, model, note: notes.join(" ") || null };
 }
 
