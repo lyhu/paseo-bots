@@ -4,7 +4,7 @@ import { readChatReply } from "../chat-inspection";
 import type { BotsHost } from "../host";
 import type { PaseoApi } from "../paseo";
 import { classifyRemoteError, type RemoteHosts } from "./hosts";
-import { nextState, reportable, withReport, type AgentView, type Observation } from "./states";
+import { canRecoverLost, nextState, recoverLost, reportable, withReport, type AgentView, type Observation } from "./states";
 import type { DispatchStore } from "./stores";
 
 // Keeps the dispatch ledger in step with the hosts and tells the bot chat what
@@ -35,13 +35,24 @@ export async function lastReply(api: PaseoApi, agentId: string): Promise<string 
   return text.trim() ? text : null;
 }
 
+// Paseo may signal lost connectivity as a returned error instead of a rejected wait.
+export async function waitForTurn(api: PaseoApi, agentId: string, waitMs: number): Promise<Extract<Observation, { kind: "finished" }> | null> {
+  const result = await api.agents.ref(agentId).waitForFinish(waitMs);
+  if (result.status === "timeout") return null;
+  if (result.status === "error" && result.error && ["host_offline", "local_disconnected", "transport"].includes(classifyRemoteError(new Error(result.error)))) throw new Error(result.error);
+  const reply = result.status === "idle" ? result.lastMessage ?? (await lastReply(api, agentId).catch(() => null)) : null;
+  return { kind: "finished", status: result.status, reply, error: result.error, agent: (result.final as AgentView | null) ?? null };
+}
+
 export class RemoteWatcher {
+  private readonly steering = new Map<string, Promise<void>>();
   private readonly loops = new Map<string, Promise<void>>();
   /** Dispatches whose create call is still in flight in this process: their tool call owns them. */
   private readonly creating = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private detach: (() => void) | null = null;
   private stopped = false;
+  private nextLostScan = 0;
   private ticking: Promise<void> | null = null;
   private readonly reconcileMs: number;
   private readonly waitMs: number;
@@ -81,7 +92,7 @@ export class RemoteWatcher {
 
   /** Watches one dispatch until its turn finishes. One loop per dispatch. */
   track(id: string): void {
-    if (this.stopped || this.loops.has(id)) return;
+    if (this.stopped || this.creating.has(id) || this.loops.has(id)) return;
     const run = this.loop(id).catch((error: unknown) => console.error(`paseo-bots: watching dispatch ${id} failed`, error)).finally(() => this.loops.delete(id));
     this.loops.set(id, run);
   }
@@ -99,19 +110,38 @@ export class RemoteWatcher {
     this.creating.delete(id);
   }
 
+  /** Serialize stop and send for one dispatch without holding the ledger lock across network I/O. */
+  async steer(id: string, action: () => Promise<Dispatch>): Promise<Dispatch> {
+    const previous = this.steering.get(id);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    this.steering.set(id, gate);
+    try {
+      await previous;
+      return await action();
+    } finally {
+      if (this.steering.get(id) === gate) this.steering.delete(id);
+      release();
+    }
+  }
+
   private async loop(id: string): Promise<void> {
     for (let round = 0; !this.stopped; round++) {
+      await this.steering.get(id);
       const row = await this.deps.dispatches.get(id);
-      if (!row?.agentId || !["dispatched", "running"].includes(row.state)) return;
+      if (!row?.agentId) return;
+      if (!row.wake && !["dispatched", "running"].includes(row.state)) return;
       const agentId = row.agentId;
       let observation: Observation | null;
       try {
         observation = await this.deps.hosts.use(row.serverId, async (api): Promise<Observation | null> => {
-          const result = await api.agents.ref(agentId).waitForFinish(this.waitMs);
-          if (result.status === "timeout") return null;
-          if (result.status === "error" && result.error && ["host_offline", "local_disconnected", "transport"].includes(classifyRemoteError(new Error(result.error)))) throw new Error(result.error);
-          const reply = result.status === "idle" ? result.lastMessage ?? (await lastReply(api, agentId).catch(() => null)) : null;
-          return { kind: "finished", status: result.status, reply, error: result.error, agent: (result.final as AgentView | null) ?? null };
+          if (row.wake) {
+            const agent = (await api.agents.ref(agentId).refresh())?.agent as AgentView | undefined;
+            if (!agent) return { kind: "missing" };
+            const reply = agent.status === "idle" ? await lastReply(api, agentId).catch(() => null) : null;
+            return { kind: "snapshot", agent, reply };
+          }
+          return waitForTurn(api, agentId, this.waitMs);
         }, { checkOnline: false });
       } catch (error) {
         const kind = classifyRemoteError(error);
@@ -120,18 +150,36 @@ export class RemoteWatcher {
         return;
       }
       if (!observation) continue;
-      await this.apply(id, observation);
+      const updated = await this.apply(id, observation, { followUps: row.followUps });
+      if (updated?.wake) return; // No new turn yet. Let periodic reconciliation retry.
     }
   }
 
   /** Applies an observation to a row, queues a report when it matters, records activity, and delivers. */
-  async apply(id: string, observation: Observation, options: { inline?: boolean } = {}): Promise<Dispatch | null> {
+  async apply(id: string, observation: Observation, options: { inline?: boolean; followUps?: number } = {}): Promise<Dispatch | null> {
     let before: Dispatch | null = null;
     const now = new Date().toISOString();
     const after = await this.deps.dispatches.patch(id, (row) => {
+      if (this.steering.has(id) || (options.followUps !== undefined && row.followUps !== options.followUps)) return null;
+      // A crash after reserving a slot can leave the previous turn as the only result.
+      if (row.wake && observation.kind === "finished") return null;
+      if (row.wake && observation.kind === "snapshot") {
+        const { agent } = observation;
+        const advanced = agent.lastUserMessageAt && agent.lastUserMessageAt !== row.wake.lastUserMessageAt;
+        if (!advanced && !agent.pendingPermissions?.length && !agent.archivedAt && agent.status !== "closed" && agent.status !== "running" && agent.status !== "initializing") {
+          // Only an online, unchanged snapshot can expire a send without an acknowledgement.
+          if (row.wake.confirmed || Date.now() - Date.parse(row.updatedAt) < 10 * 60_000) {
+            if (row.state !== "host_offline" && !row.misses) return null;
+            return { ...row, state: "unknown", stateReason: null, misses: 0, offlineSince: null, offlineNotified: false };
+          }
+          return { ...row, state: row.wake.previous, wake: undefined, stateReason: "Follow-up unconfirmed. Check the host before retrying." };
+        }
+        row = { ...row, wake: undefined };
+      }
       before = row;
       let next = nextState(row, observation, now);
       if (next === row) return null;
+      if (next.state === "lost" && next.wake) next = { ...next, wake: undefined };
       if (reportable(row, next)) next = withReport(next, "state", now, options.inline === true);
       return next;
     }, now);
@@ -200,7 +248,12 @@ export class RemoteWatcher {
   private async reconcile(): Promise<void> {
     if (this.stopped || !this.deps.host.paseo) return;
     const rows = await this.deps.dispatches.all();
-    const watched = rows.filter((row) => isActiveDispatch(row.state));
+    // A timed-out create has no live promise after restart. Probe its label once a
+    // minute for a day after the lost report, without occupying a concurrency slot.
+    const now = Date.now();
+    const scanLost = now >= this.nextLostScan;
+    const watched = rows.filter((row) => isActiveDispatch(row.state) || (scanLost && canRecoverLost(row, now)));
+    if (watched.some((row) => row.state === "lost")) this.nextLostScan = now + 60_000;
     if (watched.length > 0) {
       const entries = await this.deps.hosts.list();
       const self = await this.deps.hosts.selfServerId();
@@ -244,16 +297,22 @@ export class RemoteWatcher {
             ? (await api.agents.ref(row.agentId).refresh())?.agent as AgentView | undefined
             : (await api.agents.list({ filter: { labels: { [ORIGIN_LABEL]: self, [DISPATCH_LABEL]: row.id }, includeArchived: true, includeBackground: true } })).entries[0]?.agent as AgentView | undefined;
           if (!agent) {
-            await this.apply(row.id, { kind: "missing" });
+            if (row.state !== "lost") await this.apply(row.id, { kind: "missing" });
             return;
           }
           if (!row.agentId && agent.id) {
-            await this.deps.dispatches.patch(row.id, (current) => ({ ...current, agentId: agent.id!, state: current.state === "pending" || current.state === "unknown" ? "dispatched" : current.state, misses: 0 }));
+            const agentId = agent.id;
+            await this.deps.dispatches.patch(row.id, (current) => {
+              if (current.agentId) return null;
+              if (current.state === "lost") return recoverLost(current, agentId, new Date().toISOString());
+              if (!isActiveDispatch(current.state)) return null;
+              return { ...current, agentId, state: "dispatched", misses: 0 };
+            });
           }
           const agentId = row.agentId ?? agent.id ?? null;
           const idle = (agent.status ?? "idle") === "idle" && !agent.archivedAt && !(agent.pendingPermissions?.length);
           const reply = idle && agentId ? await lastReply(api, agentId).catch(() => null) : null;
-          await this.apply(row.id, { kind: "snapshot", agent, reply });
+          await this.apply(row.id, { kind: "snapshot", agent, reply }, { followUps: row.followUps });
         }, { checkOnline: false });
       } catch (error) {
         if (classifyRemoteError(error) === "host_offline") await this.offline(row.id, message(error));
