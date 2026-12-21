@@ -44,13 +44,17 @@ export function registerProjects(server: PluginServerContext, { host, attach }: 
   server.handle(projectsLinkRpc, async ({ botId, refs }, context) => {
     attach(context);
     const bot = await localBot(botId);
-    const result = await host.requireRemote().link(bot, refs);
+    // The user links from the panel: they may grant what they like, even on a copy another bot leads.
+    const result = await host.requireRemote().link(bot, refs, { canGrant: true });
     return { linked: result.linked, errors: result.errors };
   });
 
   server.handle(projectsUpdateRpc, async ({ id, patch, expected }, context) => {
     attach(context);
     const remote = host.requireRemote();
+    const link = await remote.links.get(id);
+    if (!link) throw new Error("That project link no longer exists.");
+    await localBot(link.botId);
     const updated = await remote.links.update(id, (current) => {
       // Observation changes updatedAt and workspace data even while the edited fields stay the same.
       const values = { ...current, ...current.defaults };
@@ -81,6 +85,10 @@ export function registerProjects(server: PluginServerContext, { host, attach }: 
 
   server.handle(projectsVerifyRpc, async ({ id }, context) => {
     attach(context);
-    return host.requireRemote().verify(id);
+    const remote = host.requireRemote();
+    const link = await remote.links.get(id);
+    if (!link) return null;
+    await localBot(link.botId);
+    return remote.verify(id);
   });
 }

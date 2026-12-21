@@ -94,3 +94,19 @@ it("reports query failures and retries an unchanged search", async () => {
   await press("Search");
   expect(discovery.refetch).toHaveBeenCalledOnce();
 });
+
+it("validates the agent limit and saves limit and provider against their opening values", async () => {
+  await act(async () => { root = create(panel()); });
+  await press("Acme@dev");
+  expect(control("Agents at once").props).toMatchObject({ initialValue: "3", error: undefined });
+  await act(async () => { control("Agents at once").props.onChangeText("9"); });
+  expect(control("Agents at once").props.error).toBe("Enter a whole number from 1 to 8");
+  expect(control("Save").props.disabled).toBe(true);
+  await act(async () => { control("Agents at once").props.onChangeText("2.5"); });
+  expect(control("Save").props.disabled).toBe(true);
+  await act(async () => { control("Agents at once").props.onChangeText("2"); });
+  await act(async () => { control("Agent provider").props.onChangeText(" codex "); });
+  expect(control("Save").props.disabled).toBe(false);
+  await press("Save");
+  expect(update).toHaveBeenCalledWith({ id: link.id, patch: { maxConcurrentAgents: 2, provider: "codex" }, expected: { maxConcurrentAgents: 3, provider: null } });
+});

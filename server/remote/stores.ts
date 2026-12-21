@@ -38,6 +38,8 @@ export function newLinkId(): string {
 
 export interface LinksDocument { links: ProjectLink[] }
 
+export type LinkInput = Omit<ProjectLink, "id" | "createdAt" | "updatedAt"> & { id?: string; updatedAt?: string };
+
 export class LinkStore {
   private readonly store: DocumentStore<LinksDocument>;
 
@@ -65,24 +67,37 @@ export class LinkStore {
     return this.store.change((state) => work(state.links));
   }
 
-  /** Adds or refreshes the link of a bot to one project copy; the same copy is never linked twice. */
-  upsert(input: Omit<ProjectLink, "id" | "createdAt" | "updatedAt"> & { id?: string; updatedAt?: string }, now = new Date().toISOString(), canGrant = false): Promise<{ link: ProjectLink; created: boolean }> {
+  /**
+   * Adds or refreshes the link of a bot to one project copy; the same copy is never linked twice.
+   * Pass a function to build the fields from the link as it is inside the write (null when new),
+   * so a concurrent change (notes saved, workspaces observed) isn't overwritten by a stale copy.
+   */
+  upsert(input: LinkInput | ((previous: ProjectLink | null) => LinkInput), now = new Date().toISOString(), canGrant = false): Promise<{ link: ProjectLink; created: boolean }> {
     return this.change((links) => {
-      const index = links.findIndex((link) => link.id === input.id || (link.botId === input.botId && link.serverId === input.serverId && link.projectId === input.projectId));
+      const probe = typeof input === "function" ? null : input;
+      const find = (fields: LinkInput) => links.findIndex((link) => link.id === fields.id || (link.botId === fields.botId && link.serverId === fields.serverId && link.projectId === fields.projectId));
+      let index = probe ? find(probe) : -1;
+      let fields = probe;
+      if (!fields) {
+        const build = input as (previous: ProjectLink | null) => LinkInput;
+        const draft = build(null);
+        index = find(draft);
+        fields = index >= 0 ? build(links[index]!) : draft;
+      }
       if (index >= 0) {
         const previous = links[index]!;
-        if (input.updatedAt && previous.updatedAt !== input.updatedAt) {
+        if (fields.updatedAt && previous.updatedAt !== fields.updatedAt) {
           throw new Error("This project link changed. Read the latest link before trying again.");
         }
-        if (!canGrant && input.allow.some((action) => !previous.allow.includes(action))) {
+        if (!canGrant && fields.allow.some((action) => !previous.allow.includes(action))) {
           throw new Error("Only a fleet admin or the user can increase an existing project's permissions.");
         }
-        const link = ProjectLinkSchema.parse({ ...previous, ...input, id: previous.id, createdAt: previous.createdAt, updatedAt: now });
+        const link = ProjectLinkSchema.parse({ ...previous, ...fields, id: previous.id, createdAt: previous.createdAt, updatedAt: now });
         links[index] = link;
         return { link, created: false };
       }
       if (links.length >= 500) throw new Error("There are 500 project links already. Remove some before adding more.");
-      const link = ProjectLinkSchema.parse({ ...input, id: input.id ?? newLinkId(), createdAt: now, updatedAt: now });
+      const link = ProjectLinkSchema.parse({ ...fields, id: fields.id ?? newLinkId(), createdAt: now, updatedAt: now });
       links.push(link);
       return { link, created: true };
     });

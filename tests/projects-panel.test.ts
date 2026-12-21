@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { registerProjects } from "../server/registration/projects";
 import { applyChanges, changeWarnings, describeChange, type Change } from "../shared/changes";
 import { DispatchSchema, ProjectLinkSchema, type ProjectLink } from "../shared/projects";
-import { projectsListRpc, projectsUnlinkRpc, projectsUpdateRpc } from "../shared/rpc";
+import { projectsLinkRpc, projectsListRpc, projectsUnlinkRpc, projectsUpdateRpc, projectsVerifyRpc } from "../shared/rpc";
 import { BOT_TEMPLATES } from "../shared/templates";
 import { makeBot, NOW } from "./helpers";
 
@@ -34,7 +34,7 @@ describe("project roles in setup proposals", () => {
 
 const link = ProjectLinkSchema.parse({ id: "lnk_12345678", botId: "bot-1", serverId: "host", projectId: "project", notes: "latest", createdAt: NOW, updatedAt: NOW });
 
-function handlers(dispatches: unknown[] = [], unlink = vi.fn()) {
+function handlers(dispatches: unknown[] = [], unlink = vi.fn(), bot = makeBot(), extra: Record<string, unknown> = {}) {
   const calls = new Map<string, (input: unknown) => Promise<unknown>>();
   const server = { handle: ({ name }: { name: string }, handler: (input: unknown) => Promise<unknown>) => calls.set(name, handler) };
   const remote = {
@@ -43,8 +43,10 @@ function handlers(dispatches: unknown[] = [], unlink = vi.fn()) {
     dispatches: { all: () => dispatches },
     activity: { forBot: () => [] },
     touch: vi.fn(),
+    verify: vi.fn(async () => link),
+    ...extra,
   };
-  registerProjects(server as never, { host: { requireRemote: () => remote, bot: () => makeBot() } as never, attach: vi.fn() });
+  registerProjects(server as never, { host: { requireRemote: () => remote, bot: () => bot } as never, attach: vi.fn() });
   return calls;
 }
 
@@ -73,5 +75,24 @@ describe("project panel RPCs", () => {
     const result = projectsListRpc.output.parse(await list({ botId: link.botId }));
     expect(result.dispatches).toContainEqual(rows[0]);
     expect(result.dispatches).toContainEqual(rows[1]);
+  });
+
+  it("edits a link only for bots on this host, and saves limits and provider into the link's defaults", async () => {
+    const remote = makeBot({ hostId: "other-host" });
+    const calls = handlers([], vi.fn(), remote);
+    await expect(calls.get(projectsUpdateRpc.name)!(projectsUpdateRpc.input.parse({ id: link.id, patch: { env: "dev" }, expected: { env: "" } }))).rejects.toThrow("bots on this host");
+    await expect(calls.get(projectsVerifyRpc.name)!(projectsVerifyRpc.input.parse({ id: link.id }))).rejects.toThrow("bots on this host");
+    const update = handlers().get(projectsUpdateRpc.name)!;
+    const saved = await update(projectsUpdateRpc.input.parse({ id: link.id, patch: { maxConcurrentAgents: 2, provider: "codex", model: "" }, expected: { maxConcurrentAgents: 3, provider: null, model: null } }));
+    expect(saved).toMatchObject({ maxConcurrentAgents: 2, defaults: { provider: "codex", model: null } });
+    // The opening provider must match what's saved now.
+    await expect(update(projectsUpdateRpc.input.parse({ id: link.id, patch: { provider: "claude" }, expected: { provider: "codex" } }))).rejects.toThrow(/provider.*changed/i);
+  });
+
+  it("links from the panel with the user's authority to grant", async () => {
+    const linkFn = vi.fn(async () => ({ linked: [link], created: 1, errors: [], warnings: [] }));
+    const calls = handlers([], vi.fn(), makeBot(), { link: linkFn });
+    await expect(calls.get(projectsLinkRpc.name)!(projectsLinkRpc.input.parse({ botId: link.botId, refs: [{ ref: "host:project" }] }))).resolves.toEqual({ linked: [link], errors: [] });
+    expect(linkFn).toHaveBeenCalledWith(expect.objectContaining({ id: "bot-1" }), [{ ref: "host:project" }], { canGrant: true });
   });
 });

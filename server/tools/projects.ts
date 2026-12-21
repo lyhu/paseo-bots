@@ -5,7 +5,7 @@ import { LINK_ACTIONS, countedNames, isActiveDispatch, linkLabel, type Dispatch,
 import { bestGroup, byIdOrName, candidateRef, groupCandidates, readHostProjects, resolveHost, visibleWorkspaces, workspaceName } from "../remote/discovery";
 import { checkDispatch, describeDispatch, messageDispatch, resolveLink, startDispatch, stopDispatch, type DispatchTarget } from "../remote/dispatch";
 import { RemoteError } from "../remote/hosts";
-import type { RemoteServices } from "../remote/index";
+import { guardDefaults, type RemoteServices } from "../remote/index";
 import { activityLine } from "../remote/memory";
 import { defineTool, type ToolCaller } from "./mcp";
 
@@ -125,7 +125,7 @@ export const linkProjects = defineTool({
       name: z.string().max(100).optional().describe("Name shared by all copies (shop for shop@dev and shop@prod). Defaults to the repository or folder name."),
       env: z.string().max(24).optional().describe("Role of this copy: dev, test, staging, prod..."),
       purpose: z.string().max(1000).optional().describe("What this copy is for."),
-      allow: z.array(z.enum(LINK_ACTIONS)).optional().describe("dispatch: start agents; manage: create workspaces. Default both."),
+      allow: z.array(z.enum(LINK_ACTIONS)).optional().describe("dispatch: start agents; manage: create workspaces. Default both, except read-only for a copy another bot already leads (only the user or a fleet admin can grant more there)."),
       provider: z.string().max(100).optional().describe("Provider for agents started there, if not your own."),
       model: z.string().max(200).optional(),
     })).max(30).optional(),
@@ -155,6 +155,7 @@ export const linkProjects = defineTool({
     const result = await remote.link(target, requests, { canGrant: fleetAdmin(caller) });
     const who = target.id === caller.bot.id ? "You now lead" : `${target.name} now leads`;
     const lines = result.linked.length ? [`${who} ${result.linked.length} project cop${result.linked.length === 1 ? "y" : "ies"} (${result.created} new):`, ...result.linked.map((link) => `- ${linkLabel(link)} [${link.id}] on ${link.hostLabel} · ${link.rootPath ?? "?"}${link.env ? "" : " · no env label yet (set one with update_project_notes)"}`)] : ["Nothing was linked."];
+    if (result.warnings.length) lines.push("Note:", ...result.warnings.map((warning) => `- ${warning}`));
     if (result.errors.length) lines.push("Problems:", ...result.errors.map((error) => `- ${error}`));
     if (result.linked.length) lines.push("Record what each copy is for with update_project_notes as you learn it.");
     return lines.join("\n");
@@ -178,7 +179,7 @@ export const unlinkProject = defineTool({
 
 export const updateProjectNotes = defineTool({
   name: "update_project_notes",
-  description: "Remember what a project copy or one of its workspaces is for: purpose, notes (how to build, test, deploy; caveats), env label, the default workspace, and the provider for its agents. These feed your project memory and every new chat.",
+  description: "Remember what a project copy or one of its workspaces is for: purpose, notes (how to build, test, deploy; caveats), env label, the default workspace, and the provider for its agents. These feed your project memory and every new chat. The agent limit can only be lowered here, and a provider or model already set can only be changed by the user (or a fleet admin).",
   input: z.object({
     project: z.string().min(1).max(100).describe("Link id or name@env."),
     purpose: z.string().max(1000).optional(),
@@ -190,12 +191,13 @@ export const updateProjectNotes = defineTool({
     default_workspace: z.string().max(200).optional().describe("Workspace (id or name) delegate_task uses by default."),
     provider: z.string().max(100).optional(),
     model: z.string().max(200).optional(),
-    max_agents: z.number().int().min(1).max(8).optional(),
+    max_agents: z.number().int().min(1).max(8).optional().describe("Lower the number of agents allowed at once; raising it is up to the user."),
   }),
   available: local,
   async run(args, caller) {
     const remote = services(caller);
     const link = resolveLink(await remote.links.forBot(caller.bot.id), args.project);
+    const limits = { ...(args.max_agents ? { maxConcurrentAgents: args.max_agents } : {}), defaults: { ...(args.provider !== undefined ? { provider: args.provider } : {}), ...(args.model !== undefined ? { model: args.model } : {}) } };
     const findWorkspace = (ref: string) => {
       const found = byIdOrName(link.workspaces, ref, (workspace) => [workspace.name]);
       if (!found) throw new RemoteError("NO_WORKSPACE", `No workspace "${ref}" known in ${linkLabel(link)}: ${link.workspaces.map((workspace) => workspace.name).join(", ") || "none yet"}.`);
@@ -205,6 +207,8 @@ export const updateProjectNotes = defineTool({
     const defaultWorkspace = args.default_workspace ? findWorkspace(args.default_workspace) : null;
     if (args.workspace_notes !== undefined && !workspace) throw new RemoteError("INVALID", "Name the workspace whose notes to set.");
     const updated = await remote.links.update(link.id, (current) => {
+      // Checked against the link inside the write, so the user's latest panel values are what count.
+      if (!fleetAdmin(caller)) guardDefaults(current, limits);
       let notes = args.notes ?? current.notes;
       if (args.append_notes?.trim()) notes = `${notes ? `${notes}\n` : ""}- ${args.append_notes.trim()}`.slice(-6000);
       return {
@@ -444,10 +448,11 @@ export const createProject = defineTool({
       const task = `Prepare a project folder on this machine. Run exactly these shell commands, then report whether they succeeded and list the folder's top-level files:\n${commands.join("\n")}`;
       const result = await startDispatch(remote, { bot: caller.bot, chatId: caller.agentId }, { link: null, serverId: entry.serverId, hostLabel: entry.label, projectName: args.path.split("/").pop() || "setup", env: "", workspace: { id: setup.id, name: setup.name }, maxConcurrent: 4, purpose: "bootstrap" }, { task, title: `Set up ${args.path}`, requestKey: `bootstrap:${entry.serverId}:${args.path}:${args.clone_url ?? ""}` });
       const status = `Project setup agent dispatch ${result.row.id} for ${args.path} on ${entry.label}: ${result.row.state}.`;
-      if (result.note === "AGENT_ID_UNSAVED") return `${status} Agent ${result.row.agentId} started, but saving its id failed. Do not resend. Wait for reconciliation.`;
-      if (result.note === "OUTCOME_UNKNOWN" || ["unknown", "pending"].includes(result.row.state)) return `${status} Creation is unconfirmed. Wait for reconciliation or use check_agent.`;
-      if (result.reused) return `${status} No new setup agent was started. Check its report with check_agent before proceeding.`;
-      return `${status} After its report confirms success, call create_project again with the same host and path${args.link_to ? " and link_to" : ""}.`;
+      const retried = result.retryOf ? ` The previous setup attempt (${result.retryOf.id}) ended ${result.retryOf.state} without creating the folder, so a new setup agent was started.` : "";
+      if (result.note === "AGENT_ID_UNSAVED") return `${status}${retried} Agent ${result.row.agentId} started, but saving its id failed. Do not resend. Wait for reconciliation.`;
+      if (result.note === "OUTCOME_UNKNOWN" || ["unknown", "pending"].includes(result.row.state)) return `${status}${retried} Creation is unconfirmed. Wait for reconciliation or use check_agent.`;
+      if (result.reused) return `${status} A setup agent for this folder is still working, so no new one was started. Wait for its report (or check_agent), then call create_project again.`;
+      return `${status}${retried} After its report confirms success, call create_project again with the same host and path${args.link_to ? " and link_to" : ""}. If it fails, fix the cause (say, the clone URL) and call again: a new setup agent is started.`;
     }
     const snapshot = handle.current() ?? (await handle.refresh().catch(() => null));
     const projectId = snapshot?.projectId ?? handle.projectId;

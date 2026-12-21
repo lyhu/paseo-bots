@@ -38,6 +38,12 @@ class FakeHost {
   agents = new Map<string, FakeAgent>();
   creates: { idempotencyKey?: string; labels?: Record<string, string>; parent?: unknown; prompt?: string; config?: unknown }[] = [];
   sent: { agentId: string; text: string; options: unknown }[] = [];
+  /** Messages waiting in agents' queues (Paseo's agent queue). */
+  queued: { agentId: string; id: string; text: string }[] = [];
+  /** Hold agent creates / agent lists until released, like a slow host. */
+  createGate: Promise<void> | null = null;
+  listGate: Promise<void> | null = null;
+  listWaiting = false;
   online = true;
   private seq = 0;
 
@@ -57,11 +63,11 @@ class FakeHost {
   }
 
   /** Ends the agent's turn: idle with a reply, an error, or a permission request. */
-  finish(agentId: string, status: "idle" | "error" | "permission", reply = "") {
+  finish(agentId: string, status: "idle" | "error" | "permission", reply = "", permission = { id: "perm-1", title: "Run rm -rf build" }) {
     const agent = this.agents.get(agentId)!;
     agent.status = status === "permission" ? "running" : status;
     agent.reply = reply;
-    if (status === "permission") agent.pendingPermissions = [{ id: "perm-1", title: "Run rm -rf build" }];
+    if (status === "permission") agent.pendingPermissions = [permission];
     const waiters = agent.waiters.splice(0);
     for (const resolve of waiters) resolve({ status, error: status === "error" ? "boom" : null, lastMessage: status === "idle" ? reply : null });
   }
@@ -115,6 +121,7 @@ class FakeHost {
           agents: {
             create: async (input: { idempotencyKey?: string; labels?: Record<string, string>; title?: string; parent?: unknown; prompt?: string; config?: unknown }) => {
               host.check();
+              if (host.createGate) await host.createGate;
               host.creates.push(input);
               const existing = [...host.agents.values()].find((agent) => input.idempotencyKey && agent.labels["idem"] === input.idempotencyKey);
               if (existing) return { id: existing.id };
@@ -127,6 +134,7 @@ class FakeHost {
       agents: {
         list: async ({ filter, page }: { filter?: { labels?: Record<string, string> }; page?: { limit?: number } } = {}) => {
           host.check();
+          if (host.listGate) { host.listWaiting = true; await host.listGate; host.listWaiting = false; }
           const wanted = Object.entries(filter?.labels ?? {});
           return { entries: [...host.agents.values()].filter((agent) => wanted.every(([key, value]) => agent.labels[key] === value)).slice(0, page?.limit ?? 200).map((agent) => ({ agent: host.snapshot(agent), project: null })) };
         },
@@ -138,6 +146,8 @@ class FakeHost {
             if (!agent) return Promise.reject(new Error("unknown agent"));
             if (agent.pendingPermissions.length) return Promise.resolve({ status: "permission", error: null, lastMessage: null, final: host.snapshot(agent) });
             if (agent.status === "idle") return Promise.resolve({ status: "idle", error: null, lastMessage: agent.reply, final: host.snapshot(agent) });
+            // Like Paseo, a turn that already ended in an error answers at once.
+            if (agent.status === "error") return Promise.resolve({ status: "error", error: "boom", lastMessage: null, final: host.snapshot(agent) });
             return new Promise((resolve) => {
               const timer = setTimeout(() => resolve({ status: "timeout", error: null, lastMessage: null, final: null }), ms);
               agent.waiters.push((result) => { clearTimeout(timer); resolve({ ...result, final: host.snapshot(agent) }); });
@@ -152,6 +162,14 @@ class FakeHost {
           respondToPermission: async () => { const agent = host.agents.get(agentId)!; agent.pendingPermissions = []; agent.status = "idle"; },
           reload: async () => { host.agents.get(agentId)!.status = "idle"; },
           archive: async () => { host.agents.get(agentId)!.archivedAt = new Date().toISOString(); },
+          queue: {
+            list: async () => ({ held: false, items: host.queued.filter((item) => item.agentId === agentId).map((item) => ({ id: item.id, text: item.text, state: "queued" })) }),
+            withdraw: async (id: string) => {
+              const index = host.queued.findIndex((item) => item.agentId === agentId && item.id === id);
+              if (index < 0) return { withdrawn: false, reason: "not_found" };
+              return { withdrawn: true, item: host.queued.splice(index, 1)[0] };
+            },
+          },
           timeline: { refetch: async () => ({ entries: [{ item: { type: "user_message", text: "task" }, seqEnd: 1 }, { item: { type: "assistant_message", text: host.agents.get(agentId)?.reply ?? "" }, seqEnd: 2 }] }) },
         }),
       },
@@ -225,7 +243,7 @@ function row(patch: Partial<Dispatch> = {}): Dispatch {
   return {
     id: "dsp_0123456789abcdef", idempotencyKey: "pb:x", digest: "d", botId: LEAD.id, chatId: "chat-lead", linkId: "lnk_aaaaaaaaaaaa", serverId: "srv-b", hostLabel: "dev-box",
     workspaceId: "w1", workspaceName: "main", projectName: "shop", env: "dev", agentId: "a1", title: "Run tests", task: "Run tests", purpose: "task", state: "running",
-    stateReason: null, turns: 0, lastReply: null, pendingPermission: null, misses: 0, offlineSince: null, offlineNotified: false, provider: "mock/mock-1", notices: [],
+    stateReason: null, turns: 0, followUps: 0, lastReply: null, pendingPermission: null, misses: 0, offlineSince: null, offlineNotified: false, provider: "mock/mock-1", notices: [],
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", ...patch,
   };
 }
@@ -297,6 +315,10 @@ describe("dispatch states", () => {
     expect(classifyRemoteError(Object.assign(new Error("x"), { code: "agent_request_key_conflict" }))).toBe("key_conflict");
     expect(classifyRemoteError(new Error("request timed out"))).toBe("outcome_unknown");
     expect(classifyRemoteError(new RemoteError("HOST_OFFLINE", "x"))).toBe("host_offline");
+    // A host that answered with an error refused the request, even if the text mentions a timeout;
+    // only a missing answer leaves the outcome unknown.
+    expect(classifyRemoteError(Object.assign(new Error("Provider startup timeout requestType=agent.create code=provider_failed"), { name: "DaemonRpcError" }))).toBe("other");
+    expect(classifyRemoteError(Object.assign(new Error("No response to agent.create after 30000ms"), { code: "DAEMON_REQUEST_TIMEOUT" }))).toBe("outcome_unknown");
   });
 
   it("keeps active rows when trimming the ledger", () => {
@@ -313,7 +335,11 @@ describe("project discovery", () => {
     expect(guessEnv("prod-1")).toBe("prod");
     expect(guessEnv("pre-prod-1")).toBe("staging");
     expect(guessEnv("dev-box", "/srv/shop", "production")).toBe("dev");
-    expect(guessEnv("box", "/home/dev/shop")).toBe("dev");
+    // A home folder names a user, not a role.
+    expect(guessEnv("box", "/home/dev/shop")).toBe("");
+    expect(guessEnv("box", "/Users/prod")).toBe("");
+    expect(guessEnv("box", "/home/alice/shop-prod")).toBe("prod");
+    expect(guessEnv("box", "/srv/dev/shop")).toBe("dev");
     expect(guessEnv("qa_server")).toBe("test");
     expect(guessEnv("worker-7")).toBe("");
     expect(matchScore("shop", candidate({}))).toBe(1);
@@ -692,9 +718,252 @@ describe("project tools", () => {
     prod.finish(dispatch.agentId!, "idle", "setup failed");
     await until(async () => (await services.dispatches.get(dispatch.id))?.notices.some((notice) => notice.sent) === true);
     expect(await services.activity.forBot(BUILDER.id)).toHaveLength(0);
+    // The folder is still missing: calling again starts a new setup agent (a new remote request)...
     const retry = await tool("create_project").run({ host: "prod-1", path: "/nowhere/new", bootstrap: true, clone_url: "https://example.com/r.git" }, caller);
-    expect(retry).toContain("done");
-    expect(retry).not.toContain("is creating");
-    expect(prod.creates).toHaveLength(1);
+    expect(retry).toContain(`previous setup attempt (${dispatch.id}) ended done`);
+    expect(retry).toContain("a new setup agent was started");
+    expect(prod.creates).toHaveLength(2);
+    expect(prod.creates[1]!.idempotencyKey).not.toBe(prod.creates[0]!.idempotencyKey);
+    // ...but never a second one while that one is still working.
+    const busy = await tool("create_project").run({ host: "prod-1", path: "/nowhere/new", bootstrap: true, clone_url: "https://example.com/r.git" }, caller);
+    expect(busy).toContain("still working");
+    expect(prod.creates).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------- QA round 2: defects found in acceptance review
+
+describe("acceptance review regressions", () => {
+  const tool = (name: string) => PROJECT_TOOLS.find((entry) => entry.name === name)!;
+  const now = "2026-01-01T00:01:00.000Z";
+  const chatTexts = (world: FakeWorld, marker: string) => world.self.sent.filter((message) => message.agentId === "chat-lead" && message.text.includes(marker));
+
+  function callers() {
+    const env = setup();
+    const host = Object.assign(Object.create(null), env.host as object, { requireRemote: () => env.services }) as never;
+    const caller = (bot: typeof LEAD, agentId: string) => ({ bot, agentId, host, relay: null as never });
+    return { ...env, lead: caller(LEAD, "chat-lead"), ops: caller(OPS, "chat-ops"), builder: caller(BUILDER, "chat-builder") };
+  }
+
+  async function linkedShop(services: RemoteServices) {
+    const found = await services.discover({ query: "shop" });
+    await services.link(LEAD, bestGroup(found.candidates)!.copies.map((copy) => ({ ref: `${copy.serverId}:${copy.projectId}` })));
+    const link = resolveLink(await services.links.forBot(LEAD.id), "dev");
+    return { link, target: { link, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, maxConcurrent: 3 } };
+  }
+
+  it("reports a second approval request with the same title, but not the same request seen first without an id", () => {
+    const asked = withReport(nextState(row(), { kind: "snapshot", agent: { status: "running", pendingPermissions: [{ id: "perm-1", title: "Bash" }] } }, now), "state", now);
+    const approved = nextState(asked, { kind: "snapshot", agent: { status: "running" } }, now);
+    expect(approved.state).toBe("running");
+    const again = nextState(approved, { kind: "snapshot", agent: { status: "running", pendingPermissions: [{ id: "perm-2", title: "Bash" }] } }, now);
+    expect(reportable(approved, again)).toBe(true);
+    const reported = withReport(again, "state", now);
+    expect(reported.notices).toHaveLength(2);
+    expect(reported.notices[1]!.text).toContain("[request perm-2]");
+    expect(withReport(reported, "state", now).notices).toHaveLength(2);
+    // Two permissions in a row without a turn between them.
+    expect(reportable(asked, nextState(asked, { kind: "snapshot", agent: { status: "running", pendingPermissions: [{ id: "perm-3", title: "Bash" }] } }, now))).toBe(true);
+    const unnamed = nextState(row(), { kind: "finished", status: "permission", reply: null, error: null, agent: null }, now);
+    expect(reportable(unnamed, nextState(unnamed, { kind: "snapshot", agent: { status: "running", pendingPermissions: [{ id: "perm-9", title: "Edit" }] } }, now))).toBe(false);
+  });
+
+  it("reports the same failure again after a follow-up", () => {
+    const failed = withReport(nextState(row(), { kind: "finished", status: "error", reply: null, error: "boom", agent: null }, now), "state", now);
+    const retried: Dispatch = { ...failed, state: "running", followUps: failed.followUps + 1 };
+    const failedAgain = nextState(retried, { kind: "finished", status: "error", reply: null, error: "boom", agent: null }, now);
+    expect(reportable(retried, failedAgain)).toBe(true);
+    const reported = withReport(failedAgain, "state", now);
+    expect(reported.notices).toHaveLength(2);
+    expect(new Set(reported.notices.map((notice) => notice.messageId)).size).toBe(2);
+  });
+
+  it("gives an unconfirmed create a grace period before calling it lost", () => {
+    let unconfirmed = row({ state: "unknown", agentId: null, createdAt: now });
+    for (let i = 0; i < 5; i++) unconfirmed = nextState(unconfirmed, { kind: "missing" }, now);
+    expect(unconfirmed).toMatchObject({ state: "unknown", misses: 5 });
+    expect(nextState(unconfirmed, { kind: "missing" }, "2026-01-01T00:12:00.000Z").state).toBe("lost");
+    // A known agent that vanished is still lost after two reads.
+    expect(nextState(nextState(row(), { kind: "missing" }, now), { kind: "missing" }, now).state).toBe("lost");
+  });
+
+  it("delivers both approval requests and both failures to the bot chat end to end", async () => {
+    const { services, dev, world } = setup();
+    const { target } = await linkedShop(services);
+    const started = await startDispatch(services, { bot: LEAD, chatId: "chat-lead" }, target, { task: "Deploy", requestKey: "deploy-1" });
+    const agentId = started.row.agentId!;
+    dev.finish(agentId, "permission", "", { id: "perm-1", title: "Bash" });
+    await until(() => chatTexts(world, "waiting for approval").length === 1);
+    // Someone approves it on the host; the agent works on and asks again with the same title.
+    const agent = dev.agents.get(agentId)!;
+    agent.pendingPermissions = [];
+    await services.watcher.tick();
+    await until(() => services.watcher.watching === 1);
+    expect((await services.dispatches.get(started.row.id))?.state).toBe("running");
+    dev.finish(agentId, "permission", "", { id: "perm-2", title: "Bash" });
+    await until(() => chatTexts(world, "waiting for approval").length === 2);
+    agent.pendingPermissions = [];
+    agent.status = "idle";
+    await stopDispatch(services, LEAD, started.row.id, false);
+
+    const second = await startDispatch(services, { bot: LEAD, chatId: "chat-lead" }, target, { task: "Build", requestKey: "build-1" });
+    dev.finish(second.row.agentId!, "error");
+    await until(() => chatTexts(world, "state: failed").length === 1);
+    await messageDispatch(services, LEAD, second.row.id, "Try again", "retry-1");
+    dev.finish(second.row.agentId!, "error");
+    await until(() => chatTexts(world, "state: failed").length === 2);
+  });
+
+  it("keeps a slow create watched instead of losing it, and corrects a lost report when the agent turns up", async () => {
+    const { services, dev, world } = setup();
+    const { target } = await linkedShop(services);
+    let release!: () => void;
+    dev.createGate = new Promise((resolve) => { release = resolve; });
+    const slow = startDispatch(services, { bot: LEAD, chatId: "chat-lead" }, target, { task: "Slow host", requestKey: "slow-1" });
+    await until(async () => (await services.dispatches.all()).length === 1);
+    const id = (await services.dispatches.all())[0]!.id;
+    // Older than every grace period, and several reconcile passes while the create is still in flight.
+    await services.dispatches.patch(id, (current) => ({ ...current, createdAt: "2020-01-01T00:00:00.000Z" }));
+    for (let i = 0; i < 4; i++) await services.watcher.tick();
+    expect((await services.dispatches.get(id))?.state).toBe("pending");
+    dev.createGate = null;
+    release();
+    const result = await slow;
+    expect(result.row).toMatchObject({ state: "dispatched", agentId: expect.any(String) });
+    dev.finish(result.row.agentId!, "idle", "Slow but done.");
+    await until(() => chatTexts(world, "Slow but done.").length === 1);
+
+    // After a restart there's no in-flight marker: the row may be reported lost before the create returns.
+    dev.createGate = new Promise((resolve) => { release = resolve; });
+    const late = startDispatch(services, { bot: LEAD, chatId: "chat-lead" }, target, { task: "Very slow host", requestKey: "slow-2" });
+    await until(async () => (await services.dispatches.all()).length === 2);
+    const lateId = (await services.dispatches.all()).find((entry) => entry.title === "Very slow host")!.id;
+    await services.dispatches.patch(lateId, (current) => withReport({ ...current, state: "lost", stateReason: "The remote agent can't be found on its host." }, "state", now, true));
+    dev.createGate = null;
+    release();
+    const revived = await late;
+    expect(revived.row).toMatchObject({ state: "dispatched", agentId: expect.any(String) });
+    await until(() => chatTexts(world, "found on its host after all").length === 1);
+    dev.finish(revived.row.agentId!, "idle", "Finished after all.");
+    await until(() => chatTexts(world, "Finished after all.").length === 1);
+  });
+
+  it("counts a woken finished agent against the project's limit", async () => {
+    const { lead, services, dev } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    const devLink = resolveLink(await services.links.forBot(LEAD.id), "dev");
+    await services.links.update(devLink.id, () => ({ maxConcurrentAgents: 1 }));
+    await tool("delegate_task").run({ project: "dev", task: "first", request_key: "a" }, lead);
+    const first = (await services.dispatches.all())[0]!;
+    dev.finish(first.agentId!, "idle", "ok");
+    await until(async () => (await services.dispatches.get(first.id))?.state === "done");
+    await tool("delegate_task").run({ project: "dev", task: "second", request_key: "b" }, lead);
+    await expect(tool("message_agent").run({ agent: first.id, message: "more" }, lead)).rejects.toThrow("MAX_CONCURRENT");
+    expect(dev.sent).toHaveLength(0);
+  });
+
+  it("never swaps a project's pinned provider silently and ignores a model the provider lacks", async () => {
+    const { lead, services, dev, prod } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    const devLink = resolveLink(await services.links.forBot(LEAD.id), "dev");
+    await services.links.update(devLink.id, () => ({ defaults: { provider: "claude", model: null, modeId: null } }));
+    await expect(tool("delegate_task").run({ project: "dev", task: "x" }, lead)).rejects.toThrow("NO_PROVIDER");
+    expect(dev.creates).toHaveLength(0);
+    await tool("delegate_task").run({ project: "dev", task: "x", provider: "mock" }, lead);
+    expect(dev.creates[0]!.config).toMatchObject({ provider: "mock/mock-1" });
+    const reply = await tool("delegate_task").run({ project: "prod", task: "y", model: "gpt-9" }, lead);
+    expect(reply).toContain("isn't offered by mock");
+    expect(prod.creates[0]!.config).toMatchObject({ provider: "mock/mock-1" });
+  });
+
+  it("withdraws only this dispatch's queued follow-ups when stopping", async () => {
+    const { services, dev } = setup();
+    const { target } = await linkedShop(services);
+    const started = await startDispatch(services, { bot: LEAD, chatId: "chat-lead" }, target, { task: "Long job" });
+    const agentId = started.row.agentId!;
+    dev.queued.push({ agentId, id: `${started.row.id}:msg:0123456789abcdef`, text: "[Follow-up from Shop Lead, not from a human.]" }, { agentId, id: "human-1", text: "from a person" });
+    const stopped = await stopDispatch(services, LEAD, started.row.id, false);
+    expect(stopped.state).toBe("stopped");
+    expect(dev.queued.map((item) => item.id)).toEqual(["human-1"]);
+  });
+
+  it("keeps user limits from bots and gives a second bot read-only access to a copy another bot leads", async () => {
+    const { lead, ops, builder, services } = callers();
+    await tool("link_projects").run({ query: "shop" }, lead);
+    const devLink = resolveLink(await services.links.forBot(LEAD.id), "dev");
+    // As the user would in the panel.
+    await services.links.update(devLink.id, () => ({ maxConcurrentAgents: 1, defaults: { provider: "mock", model: "mock-1", modeId: null } }));
+    await expect(tool("update_project_notes").run({ project: "dev", max_agents: 8 }, lead)).rejects.toThrow("NOT_ALLOWED");
+    await expect(tool("update_project_notes").run({ project: "dev", provider: "other" }, lead)).rejects.toThrow("NOT_ALLOWED");
+    await expect(tool("update_project_notes").run({ project: "dev", model: "" }, lead)).rejects.toThrow("NOT_ALLOWED");
+    await expect(services.link(LEAD, [{ ref: `${devLink.serverId}:${devLink.projectId}`, maxConcurrentAgents: 8 }])).resolves.toMatchObject({ errors: [expect.stringContaining("NOT_ALLOWED")] });
+    expect(await services.links.get(devLink.id)).toMatchObject({ maxConcurrentAgents: 1, defaults: { provider: "mock", model: "mock-1" } });
+    // Lowering, repeating the same value, and filling in an empty provider are fine.
+    await tool("update_project_notes").run({ project: "dev", max_agents: 1, provider: "mock", append_notes: "ok" }, lead);
+    await tool("update_project_notes").run({ project: "prod", provider: "mock", max_agents: 2 }, lead);
+    expect(resolveLink(await services.links.forBot(LEAD.id), "prod")).toMatchObject({ maxConcurrentAgents: 2, defaults: { provider: "mock" } });
+    // A fleet admin may raise its own.
+    await tool("link_projects").run({ projects: [{ ref: `${devLink.serverId}:${devLink.projectId}` }] }, builder);
+    await tool("update_project_notes").run({ project: "dev", max_agents: 8 }, builder);
+    expect(resolveLink(await services.links.forBot(BUILDER.id), "dev").maxConcurrentAgents).toBe(8);
+
+    // Fleet Ops links the dev copy Shop Lead leads: read-only, even when it asks for more.
+    const reply = await tool("link_projects").run({ projects: [{ ref: `${devLink.serverId}:${devLink.projectId}`, allow: ["dispatch", "manage"] }] }, ops);
+    expect(reply).toContain("already led by Shop Lead, Bot Builder");
+    expect(reply).toContain("read-only");
+    expect((await services.links.forBot(OPS.id))[0]!.allow).toEqual([]);
+    await expect(tool("delegate_task").run({ task: "x" }, ops)).rejects.toThrow("NOT_ALLOWED");
+    const asked = await tool("link_projects").run({ projects: [{ ref: `${devLink.serverId}:${devLink.projectId}`, allow: ["dispatch"] }] }, ops);
+    expect(asked).toContain("Only a fleet admin or the user can increase");
+    expect((await services.links.forBot(OPS.id))[0]!.allow).toEqual([]);
+    // The Builder (or the user, in the panel) can grant it.
+    await tool("link_projects").run({ projects: [{ ref: `${devLink.serverId}:${devLink.projectId}`, allow: ["dispatch"] }], bot: "Fleet Ops" }, builder);
+    expect((await services.links.forBot(OPS.id))[0]!.allow).toEqual(["dispatch"]);
+  });
+
+  it("re-linking keeps notes saved meanwhile instead of failing or overwriting them", async () => {
+    const { services } = setup();
+    const { link } = await linkedShop(services);
+    const all = services.links.all.bind(services.links);
+    services.links.all = async () => {
+      const list = await all();
+      services.links.all = all;
+      // The bot saves notes (or the observer refreshes workspaces) right after link() read the links.
+      await services.links.update(link.id, () => ({ notes: "saved meanwhile" }));
+      return list;
+    };
+    const result = await services.link(LEAD, [{ ref: `${link.serverId}:${link.projectId}`, purpose: "development copy" }]);
+    expect(result.errors).toEqual([]);
+    expect(await services.links.get(link.id)).toMatchObject({ notes: "saved meanwhile", purpose: "development copy" });
+  });
+
+  it("doesn't bring back observer state of a project unlinked during a scan, and forgets orphans", async () => {
+    const { services, dev } = setup();
+    const { link } = await linkedShop(services);
+    let release!: () => void;
+    dev.listGate = new Promise((resolve) => { release = resolve; });
+    const scan = services.observer.tick();
+    await until(() => dev.listWaiting);
+    await services.unlink(LEAD, link.id, true);
+    dev.listGate = null;
+    release();
+    await scan;
+    expect((await services.activity.read()).seen[link.id]).toBeUndefined();
+    expect((await services.activity.forBot(LEAD.id)).filter((entry) => entry.linkId === link.id && entry.source === "direct")).toEqual([]);
+
+    const orphan = { agents: {}, workspaces: [], messages: {} };
+    await services.activity.change((state) => { state.seen.lnk_orphan000001 = orphan; });
+    await services.observer.tick();
+    expect(Object.keys((await services.activity.read()).seen)).toEqual([resolveLink(await services.links.forBot(LEAD.id), "prod").id]);
+    // Also when no link is left at all.
+    await services.unlink(LEAD, resolveLink(await services.links.forBot(LEAD.id), "prod").id, true);
+    await services.activity.change((state) => { state.seen.lnk_orphan000002 = orphan; });
+    await services.observer.tick();
+    expect((await services.activity.read()).seen).toEqual({});
+  });
+
+  it("names an unknown host as such instead of calling it offline", async () => {
+    const { builder } = callers();
+    await expect(tool("create_project").run({ host: "nowhere", path: "/exists/x" }, builder)).rejects.toThrow("NO_HOST");
   });
 });

@@ -149,15 +149,24 @@ function LinkSheet({ colors, link, active, onClose }: { colors: Colors; link: Pr
   const [purpose, setPurpose] = useState(link.purpose);
   const [notes, setNotes] = useState(link.notes);
   const [allow, setAllow] = useState(link.allow);
+  const [maxAgents, setMaxAgents] = useState(String(link.maxConcurrentAgents));
+  const [provider, setProvider] = useState(link.defaults.provider ?? "");
+  const [model, setModel] = useState(link.defaults.model ?? "");
   const [busy, setBusy] = useState(false);
+  const maxValue = /^\s*\d+\s*$/.test(maxAgents) ? Number.parseInt(maxAgents, 10) : Number.NaN;
+  const maxValid = Number.isInteger(maxValue) && maxValue >= 1 && maxValue <= 8;
   const patch = {
     ...(env.trim() !== initial.env ? { env: env.trim() } : {}),
     ...(purpose !== initial.purpose ? { purpose } : {}),
     ...(notes !== initial.notes ? { notes } : {}),
     ...(allow.length !== initial.allow.length || allow.some((action) => !initial.allow.includes(action)) ? { allow } : {}),
+    ...(maxValid && maxValue !== initial.maxConcurrentAgents ? { maxConcurrentAgents: maxValue } : {}),
+    ...((provider.trim() || null) !== initial.defaults.provider ? { provider: provider.trim() || null } : {}),
+    ...((model.trim() || null) !== initial.defaults.model ? { model: model.trim() || null } : {}),
   };
   const changed = Object.keys(patch) as (keyof typeof patch)[];
-  const expected = Object.fromEntries(changed.map((key) => [key, initial[key]]));
+  // The server compares each edited field with these opening values and refuses the save if it changed meanwhile.
+  const expected = Object.fromEntries(changed.map((key) => [key, key === "provider" || key === "model" ? initial.defaults[key] : initial[key]]));
   const refresh = () => queryClient.invalidateQueries({ queryKey: listKey(link.botId) });
 
   const run = async (work: () => Promise<unknown>, close: boolean) => {
@@ -196,6 +205,11 @@ function LinkSheet({ colors, link, active, onClose }: { colors: Colors; link: Pr
           </SettingsRow>
         </SettingsCard>
         <SettingsCard>
+          <InputField colors={colors} label={tr("Agents at once")} hint={tr("How many agents the bot may run here at the same time (1-8). The bot can lower it, not raise it.")} error={maxValid ? undefined : tr("Enter a whole number from 1 to 8")} initialValue={maxAgents} keyboardType="number-pad" onChangeText={setMaxAgents} />
+          <InputField colors={colors} label={tr("Agent provider")} hint={tr("Provider for agents started here, such as claude or codex. Empty uses the bot's own when the host has it.")} initialValue={provider} autoCapitalize="none" autoCorrect={false} onChangeText={setProvider} />
+          <InputField colors={colors} label={tr("Agent model")} hint={tr("Model for that provider. Empty uses its default.")} initialValue={model} autoCapitalize="none" autoCorrect={false} onChangeText={setModel} />
+        </SettingsCard>
+        <SettingsCard>
           {workspaces.length === 0 ? <CardNote colors={colors} text={tr("No workspaces seen yet")} /> : null}
           {workspaces.map((workspace) => (
             <View key={workspace.id} style={{ paddingVertical: 10, paddingHorizontal: 16 }}>
@@ -206,7 +220,7 @@ function LinkSheet({ colors, link, active, onClose }: { colors: Colors; link: Pr
         {active ? <Alert colors={colors} variant="warning" description={tr("Stop active agents or wait for them to finish before unlinking.")} /> : null}
         <SheetActions leading={<Button colors={colors} variant="ghost" icon="Trash2" label={tr("Unlink")} disabled={busy || active} onPress={() => void remove()} />}>
           <Button colors={colors} variant="ghost" icon="RefreshCw" label={tr("Check")} disabled={busy} onPress={() => void run(() => verify({ id: link.id }), false)} />
-          <Button colors={colors} variant="default" label={busy ? tr("Saving...") : tr("Save")} disabled={busy || !changed.length} onPress={() => void run(() => update({ id: link.id, patch, expected }), true)} />
+          <Button colors={colors} variant="default" label={busy ? tr("Saving...") : tr("Save")} disabled={busy || !changed.length || !maxValid} onPress={() => void run(() => update({ id: link.id, patch, expected }), true)} />
         </SheetActions>
       </Modal.Content>
     </Modal>

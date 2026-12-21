@@ -25,6 +25,24 @@ export interface LinkRequest {
   maxConcurrentAgents?: number;
 }
 
+/**
+ * Settings the user chose for a link that a bot (other than a fleet admin) may not loosen or replace:
+ * it can lower the agent limit and fill in an empty provider or model, not raise or overwrite them.
+ */
+export function guardDefaults(current: ProjectLink, change: { maxConcurrentAgents?: number; defaults?: Partial<LinkDefaults> }): void {
+  if (change.maxConcurrentAgents !== undefined && change.maxConcurrentAgents > current.maxConcurrentAgents) {
+    throw new RemoteError("NOT_ALLOWED", `Only the user (in the bot's Projects settings) or a fleet admin can raise the agent limit of ${linkLabel(current)} above ${current.maxConcurrentAgents}. You can lower it.`);
+  }
+  for (const key of ["provider", "model"] as const) {
+    const wanted = change.defaults?.[key];
+    if (wanted === undefined) continue;
+    const previous = current.defaults[key];
+    if (previous && (wanted || null) !== previous) {
+      throw new RemoteError("NOT_ALLOWED", `${linkLabel(current)} is set to ${key} ${previous}. Only the user (in the bot's Projects settings) or a fleet admin can change that; for a single task, pass ${key} to delegate_task.`);
+    }
+  }
+}
+
 export interface RemoteServicesOptions {
   watcher?: WatcherOptions;
   observerMs?: number;
@@ -140,11 +158,13 @@ export class RemoteServices {
   }
 
   /** Links project copies (refs "serverId:projectId") to a bot after checking them on their hosts. */
-  async link(bot: Bot, requests: LinkRequest[], options: { canGrant?: boolean } = {}): Promise<{ linked: ProjectLink[]; created: number; errors: string[] }> {
+  async link(bot: Bot, requests: LinkRequest[], options: { canGrant?: boolean } = {}): Promise<{ linked: ProjectLink[]; created: number; errors: string[]; warnings: string[] }> {
     const linked: ProjectLink[] = [];
     const errors: string[] = [];
+    const warnings: string[] = [];
     let created = 0;
     const entries = await this.hosts.list();
+    const botNames = new Map((await this.host.bots().catch(() => [] as Bot[])).map((entry) => [entry.id, entry.name]));
     for (const request of requests) {
       const ref = parseCandidateRef(request.ref);
       if (!ref) { errors.push(`${request.ref}: not a project reference (use the "ref" from discover_projects).`); continue; }
@@ -155,32 +175,40 @@ export class RemoteServices {
         const candidate = candidatesOf(entry, data, [], new Map(), "").find((item) => item.projectId === ref.projectId);
         if (!candidate) { errors.push(`${request.ref}: no such project on ${entry.label}.`); continue; }
         const now = new Date().toISOString();
-        const mine = await this.links.forBot(bot.id);
-        const existing = mine.find((link) => link.serverId === entry.serverId && link.projectId === candidate.projectId);
+        const all = await this.links.all();
+        const mine = all.filter((link) => link.botId === bot.id);
         // Another copy of the same project already linked: reuse its name so they read shop@dev, shop@prod.
         const sameProject = mine.find((link) => projectGroup(link) === projectGroup(candidate));
-        const result = await this.links.upsert({
-          ...(existing ?? {}),
-          botId: bot.id,
-          serverId: entry.serverId,
-          hostLabel: entry.label,
-          projectId: candidate.projectId,
-          projectKey: candidate.projectKey,
-          projectName: (request.name?.trim() || existing?.projectName || sameProject?.projectName || groupName(candidate)).slice(0, 100),
-          rootPath: candidate.rootPath,
-          env: (request.env ?? existing?.env ?? candidate.envGuess).trim().slice(0, 24),
-          purpose: foldText(request.purpose ?? existing?.purpose ?? "", 1000),
-          notes: existing?.notes ?? "",
-          allow: request.allow ?? existing?.allow ?? ["dispatch", "manage"],
-          defaultWorkspaceId: existing?.defaultWorkspaceId ?? null,
-          defaults: { provider: null, model: null, modeId: null, ...existing?.defaults, ...request.defaults },
-          maxConcurrentAgents: request.maxConcurrentAgents ?? existing?.maxConcurrentAgents ?? 3,
-          status: "ok",
-          statusReason: null,
-          verifiedAt: now,
-          workspaces: existing?.workspaces.length ? existing.workspaces : candidate.workspaces.slice(0, 100).map((workspace) => ({ ...workspace, notes: "", firstSeenAt: now, lastSeenAt: now, archived: false })),
+        // A copy another bot already leads: without the user or a fleet admin, a second bot only gets to read it.
+        const leaders = [...new Set(all.filter((link) => link.botId !== bot.id && link.serverId === entry.serverId && link.projectId === candidate.projectId).map((link) => botNames.get(link.botId) ?? link.botId))];
+        let readOnly = false;
+        const result = await this.links.upsert((previous) => {
+          readOnly = !previous && leaders.length > 0 && !options.canGrant;
+          if (previous && !options.canGrant) guardDefaults(previous, request);
+          const allow = readOnly ? [] : request.allow ?? previous?.allow ?? (["dispatch", "manage"] as LinkAction[]);
+          return {
+            botId: bot.id,
+            serverId: entry.serverId,
+            hostLabel: entry.label,
+            projectId: candidate.projectId,
+            projectKey: candidate.projectKey,
+            projectName: (request.name?.trim() || previous?.projectName || sameProject?.projectName || groupName(candidate)).slice(0, 100),
+            rootPath: candidate.rootPath,
+            env: (request.env ?? previous?.env ?? candidate.envGuess).trim().slice(0, 24),
+            purpose: foldText(request.purpose ?? previous?.purpose ?? "", 1000),
+            notes: previous?.notes ?? "",
+            allow,
+            defaultWorkspaceId: previous?.defaultWorkspaceId ?? null,
+            defaults: { provider: null, model: null, modeId: null, ...previous?.defaults, ...request.defaults },
+            maxConcurrentAgents: request.maxConcurrentAgents ?? previous?.maxConcurrentAgents ?? 3,
+            status: "ok",
+            statusReason: null,
+            verifiedAt: now,
+            workspaces: previous?.workspaces.length ? previous.workspaces : candidate.workspaces.slice(0, 100).map((workspace) => ({ ...workspace, notes: "", firstSeenAt: now, lastSeenAt: now, archived: false })),
+          };
         }, now, options.canGrant);
         linked.push(result.link);
+        if (readOnly) warnings.push(`${linkLabel(result.link)} on ${entry.label} is already led by ${leaders.join(", ")}, so it was linked read-only. The user can allow starting agents in the bot's Projects settings.`);
         if (result.created) {
           created++;
           await this.observer.baseline(result.link, entry.self).catch((error) => {
@@ -194,7 +222,7 @@ export class RemoteServices {
       }
     }
     if (linked.length) this.touch(bot.id);
-    return { linked, created, errors };
+    return { linked, created, errors, warnings };
   }
 
   async unlink(bot: Bot, linkId: string, force = false): Promise<ProjectLink> {

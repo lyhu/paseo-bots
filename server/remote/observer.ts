@@ -56,7 +56,7 @@ export class ActivityObserver {
   private async scan(): Promise<void> {
     if (!this.deps.host.paseo) return;
     const links = await this.deps.links.all();
-    if (links.length === 0) return;
+    if (links.length === 0) return this.forgetRemoved();
     const entries = await this.deps.hosts.list();
     const servers = new Map<string, ProjectLink[]>();
     for (const link of links) servers.set(link.serverId, [...(servers.get(link.serverId) ?? []), link]);
@@ -83,6 +83,18 @@ export class ActivityObserver {
       }
     }
     if (touched.size) this.deps.touched([...touched]);
+    await this.forgetRemoved();
+  }
+
+  /** Drops observer state of links that no longer exist (removed by a crash between unlink steps, or older versions). */
+  private async forgetRemoved(): Promise<void> {
+    const state = await this.deps.activity.read();
+    const known = new Set((await this.deps.links.all()).map((link) => link.id));
+    if (Object.keys(state.seen).every((id) => known.has(id))) return;
+    await this.deps.activity.change(async (current) => {
+      const live = new Set((await this.deps.links.all()).map((link) => link.id));
+      for (const id of Object.keys(current.seen)) if (!live.has(id)) delete current.seen[id];
+    });
   }
 
   /**
@@ -92,8 +104,9 @@ export class ActivityObserver {
   async baseline(link: ProjectLink, self: boolean): Promise<void> {
     const [data, agents] = await this.readHost(link.serverId, self);
     const { ids, mine } = linkView(link, data, agents);
-    await this.deps.activity.change((state) => {
-      if (state.seen[link.id]) return;
+    await this.deps.activity.change(async (state) => {
+      // Unlinked meanwhile: its observer state was (or is about to be) removed; don't bring it back.
+      if (state.seen[link.id] || !(await this.deps.links.get(link.id))) return;
       state.seen[link.id] = {
         workspaces: [...ids],
         agents: Object.fromEntries(mine.map((agent) => [agent.id, agent.status ?? "idle"])),
@@ -132,7 +145,14 @@ export class ActivityObserver {
     const found: Omit<Activity, "id">[] = [];
     const replies: { index: number; agentId: string }[] = [];
 
-    await this.deps.activity.change((state) => {
+    let removed = false;
+    await this.deps.activity.change(async (state) => {
+      // The link may have been removed while its host was read. Unlinking deletes its state after
+      // removing the link, in this same write queue: checking here never re-creates it.
+      if (!(await this.deps.links.get(link.id))) {
+        removed = true;
+        return;
+      }
       // If the initial host read failed, recover from the link snapshot and
       // creation time instead of swallowing all work since linking.
       const recovering = !state.seen[link.id];
@@ -177,6 +197,8 @@ export class ActivityObserver {
         }
       }
     });
+
+    if (removed) return changed;
 
     // What finished agents said, for the memory (outside the store's write queue).
     if (replies.length) {

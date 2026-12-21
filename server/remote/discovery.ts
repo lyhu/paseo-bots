@@ -98,7 +98,7 @@ export function byIdOrName<T extends { id: string }>(items: readonly T[], ref: s
 
 export function resolveHost(entries: readonly HostEntry[], ref: string): HostEntry {
   const host = byIdOrName(entries.map((entry) => ({ ...entry, id: entry.serverId })), ref, (entry) => [entry.label]);
-  if (!host) throw new RemoteError("HOST_OFFLINE", `No host "${ref}". Hosts: ${entries.map((entry) => entry.label).join(", ")}.`);
+  if (!host) throw new RemoteError("NO_HOST", `No host "${ref}". Hosts: ${entries.map((entry) => entry.label).join(", ")}.`);
   return host;
 }
 

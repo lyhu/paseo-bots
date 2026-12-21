@@ -15,7 +15,7 @@
 | `18d623c` | 早期交接的交付版本，含原始需求 |
 | `70f4ec91c4f3eadea947e79c0a7beb4246707a8f` | 本轮 QA 修订与测试提交，合并后测试所用的代码版本 |
 
-本地只有 `main` 和 `feat/projects-fleet` 两个分支。合并前 `main...feat/projects-fleet` 左右独有提交数为 0 和 4。将上一轮的 33 个文件提交为 `70f4ec9` 后，切换 main，执行 `git merge --ff-only feat/projects-fleet`，无冲突，保留功能分支。交接文档随后单独提交。未合入上游远端分支或工具快照，未推送、发布或部署。请从本机工作区评审。
+本轮修订先在功能分支完成，提交为 `70f4ec9` 后以 fast-forward 方式合入本地 `main`，无冲突；功能分支随后已删除，本地现只有 `main`（第二轮验收修订另在 `fix/projects-qa-r2`，见第 6 节）。请用下方提交号而不是分支名核对范围。交接文档随后单独提交。未合入上游远端分支或工具快照，未推送、发布或部署。请从本机工作区评审。
 
 | 应查范围 | 预期差异 |
 | --- | --- |
@@ -56,7 +56,7 @@
 cd /Users/lyhu/project/paseo-bots
 git status --short --branch
 git log --oneline --reverse 9bdb9a8..main
-git merge-base --is-ancestor feat/projects-fleet main
+git merge-base --is-ancestor 70f4ec9 main && echo merged
 git diff --stat 9bdb9a8..70f4ec9
 git diff --check 9bdb9a8..main
 git diff 9bdb9a8..70f4ec9

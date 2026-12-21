@@ -37,6 +37,8 @@ export async function lastReply(api: PaseoApi, agentId: string): Promise<string 
 
 export class RemoteWatcher {
   private readonly loops = new Map<string, Promise<void>>();
+  /** Dispatches whose create call is still in flight in this process: their tool call owns them. */
+  private readonly creating = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private detach: (() => void) | null = null;
   private stopped = false;
@@ -86,6 +88,15 @@ export class RemoteWatcher {
 
   get watching(): number {
     return this.loops.size;
+  }
+
+  /** Marks a create call in flight, so a reconcile pass doesn't count the not-yet-created agent as missing. */
+  beginCreate(id: string): void {
+    this.creating.add(id);
+  }
+
+  endCreate(id: string): void {
+    this.creating.delete(id);
   }
 
   private async loop(id: string): Promise<void> {
@@ -220,8 +231,10 @@ export class RemoteWatcher {
 
   private async reconcileHost(serverId: string, self: string, group: Dispatch[]): Promise<void> {
     for (const row of group) {
-      // A dispatch still being created belongs to its tool call for a minute, and a
-      // watched one to its loop: a snapshot read before its turn ended would be stale.
+      // A dispatch still being created belongs to its tool call (in this process, however slow the
+      // host is; after a restart, for a minute), and a watched one to its loop: a snapshot read
+      // before its turn ended would be stale.
+      if (this.creating.has(row.id)) continue;
       if (row.state === "pending" && Date.now() - Date.parse(row.createdAt) < 60_000) continue;
       if (this.loops.has(row.id)) continue;
       try {

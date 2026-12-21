@@ -7,7 +7,7 @@ import type { PaseoApi } from "../paseo";
 import { byIdOrName, visibleWorkspaces, workspaceName } from "./discovery";
 import { RemoteError, classifyRemoteError } from "./hosts";
 import type { RemoteServices } from "./index";
-import { dispatchIdentity, sha, type AgentView } from "./states";
+import { dispatchIdentity, recoverLost, sha, type AgentView } from "./states";
 import { lastReply } from "./watcher";
 
 // Starting and steering coding agents in linked projects on any host. Rules from
@@ -72,21 +72,31 @@ export async function resolveProvider(api: PaseoApi, wanted: { provider?: string
   if (!snapshot.entries.some((entry) => ((entry as { models?: unknown[] }).models?.length ?? 0) > 0)) snapshot = await api.providers.waitForReady({ timeoutMs: 15_000 }).catch(() => snapshot);
   const entries = snapshot.entries as unknown as { provider: string; enabled?: boolean; status?: string; models?: { id: string; isDefault?: boolean; isSelectable?: boolean }[] }[];
   const usable = entries.filter((entry) => entry.enabled !== false && (entry.models?.length ?? 0) > 0);
-  const order = wanted.provider ? [wanted.provider] : [link?.defaults.provider, bot.provider].filter((value): value is string => Boolean(value));
-  let note: string | null = null;
+  const available = usable.map((entry) => entry.provider).join(", ") || "none";
+  // A provider pinned on the link is a decision for that copy (say, prod), like an explicit one: never swapped silently.
+  const pinned = wanted.provider || link?.defaults.provider || null;
+  const order = pinned ? [pinned] : [bot.provider].filter((value): value is string => Boolean(value));
+  const notes: string[] = [];
   let chosen = order.map((name) => usable.find((entry) => entry.provider === name)).find(Boolean);
   if (!chosen) {
-    if (wanted.provider) throw new RemoteError("NO_PROVIDER", `Provider ${wanted.provider} isn't available on that host. Available: ${usable.map((entry) => entry.provider).join(", ") || "none"}.`);
+    if (wanted.provider) throw new RemoteError("NO_PROVIDER", `Provider ${wanted.provider} isn't available on that host. Available: ${available}.`);
+    if (pinned) throw new RemoteError("NO_PROVIDER", `This project copy is set to use provider ${pinned}, which isn't available on that host. Available: ${available}. Pass provider explicitly for this task, or ask the user to change the project's provider.`);
     chosen = usable[0];
     if (!chosen) throw new RemoteError("NO_PROVIDER", "That host has no agent provider with models.");
-    note = `Used provider ${chosen.provider}: ${order.join(", ") || "the default"} isn't available on that host.`;
+    notes.push(`Used provider ${chosen.provider}: ${order.join(", ") || "the default"} isn't available on that host.`);
   }
-  const model = (wanted.model && chosen.provider === (wanted.provider ?? chosen.provider) ? wanted.model : null)
+  // A model asked for without a provider only applies when the chosen provider offers it.
+  let wantedModel = wanted.model || null;
+  if (wantedModel && !wanted.provider && !chosen.models?.some((entry) => entry.id === wantedModel)) {
+    notes.push(`Model ${wantedModel} isn't offered by ${chosen.provider} there; used its default.`);
+    wantedModel = null;
+  }
+  const model = wantedModel
     ?? (link?.defaults.provider === chosen.provider ? link.defaults.model : null)
     ?? (bot.provider === chosen.provider ? bot.model : null)
     ?? defaultModelId(chosen.models ?? []);
   if (!model) throw new RemoteError("NO_PROVIDER", `${chosen.provider} has no models on that host.`);
-  return { provider: chosen.provider, model, note };
+  return { provider: chosen.provider, model, note: notes.join(" ") || null };
 }
 
 export function workerPrompt(input: { botName: string; hostLabel: string; where: string; task: string; purpose?: "task" | "bootstrap" }): string {
@@ -124,6 +134,8 @@ export interface DelegateResult {
   row: Dispatch;
   reused: boolean;
   note: string | null;
+  /** For a setup agent started again: the earlier attempt that had ended. */
+  retryOf?: Dispatch | null;
 }
 
 /** Starts a remote agent for a target. The guard has already passed. */
@@ -138,35 +150,46 @@ export async function startDispatch(services: RemoteServices, requester: Request
   });
   const requestKey = input.requestKey?.trim() || `auto:${newUuid()}`;
   const targetKey = target.link?.id ?? `${target.serverId}/${prepared.workspace.id}`;
-  const { id, idempotencyKey } = dispatchIdentity({ botId: requester.bot.id, chatId: requester.chatId, target: targetKey, requestKey });
+  const identity = (attempt: number) => dispatchIdentity({ botId: requester.bot.id, chatId: requester.chatId, target: targetKey, requestKey: attempt ? `${requestKey}#retry-${attempt}` : requestKey });
   const digest = sha([input.task, prepared.workspace.id, input.title ?? ""].join("\0"));
   const task = redactSecrets(input.task);
   const title = foldText(redactSecrets(input.title?.trim() || task), 80);
   const now = new Date().toISOString();
 
   // Claim the identity and a concurrency slot in one write.
-  const claim = await dispatches.change((rows): { kind: "new" | "existing"; row: Dispatch } => {
-    const existing = rows.find((row) => row.id === id);
-    if (existing) {
-      if (existing.digest !== digest) throw new RemoteError("REQUEST_KEY_CONFLICT", "This request_key was already used for a different task. Use a new request_key for new work.");
-      return { kind: "existing", row: existing };
+  const claim = await dispatches.change((rows): { kind: "new" | "existing"; row: Dispatch; retryOf: Dispatch | null } => {
+    let attempt = 0;
+    let ident = identity(0);
+    let existing = rows.find((row) => row.id === ident.id);
+    if (existing && existing.digest !== digest) throw new RemoteError("REQUEST_KEY_CONFLICT", "This request_key was already used for a different task. Use a new request_key for new work.");
+    // A setup agent that has ended (failed, finished without creating the folder, stopped, lost) may be
+    // retried by calling again: each retry is a new remote request. An active one is never doubled.
+    let retryOf: Dispatch | null = null;
+    while (existing && target.purpose === "bootstrap" && !isActiveDispatch(existing.state) && attempt < 100) {
+      retryOf = existing;
+      ident = identity(++attempt);
+      existing = rows.find((row) => row.id === ident.id);
     }
+    if (existing) return { kind: "existing", row: existing, retryOf: null };
     const busy = rows.filter((row) => isActiveDispatch(row.state) && (target.link ? row.linkId === target.link.id : row.serverId === target.serverId && row.workspaceId === prepared.workspace.id)).length;
     if (busy >= target.maxConcurrent) throw new RemoteError("MAX_CONCURRENT", `${busy} of ${target.maxConcurrent} agents are already active there. Wait for a report, or stop one with stop_agent.`);
     const row: Dispatch = {
-      id, idempotencyKey, digest, botId: requester.bot.id, chatId: requester.chatId, linkId: target.link?.id ?? null,
+      id: ident.id, idempotencyKey: ident.idempotencyKey, digest, botId: requester.bot.id, chatId: requester.chatId, linkId: target.link?.id ?? null,
       serverId: target.serverId, hostLabel: target.hostLabel, workspaceId: prepared.workspace.id, workspaceName: prepared.workspace.name,
       projectName: target.projectName, env: target.env, agentId: null, title, task: foldText(task, 2000), purpose: target.purpose ?? "task",
-      state: "pending", stateReason: null, turns: 0, lastReply: null, pendingPermission: null, misses: 0, offlineSince: null, offlineNotified: false,
+      state: "pending", stateReason: null, turns: 0, followUps: 0, lastReply: null, pendingPermission: null, misses: 0, offlineSince: null, offlineNotified: false,
       provider: `${prepared.provider.provider}/${prepared.provider.model}`, notices: [], createdAt: now, updatedAt: now,
     };
     rows.push(row);
-    return { kind: "new", row };
+    return { kind: "new", row, retryOf };
   });
-  if (claim.kind === "existing" && (claim.row.state !== "unknown" || target.purpose === "bootstrap")) return { row: claim.row, reused: true, note: null };
+  if (claim.kind === "existing" && (claim.row.state !== "unknown" || target.purpose === "bootstrap")) return { row: claim.row, reused: true, note: null, retryOf: null };
+  const { id, idempotencyKey } = claim.row;
 
   const where = `${target.projectName || "the project"}${target.env ? ` (${target.env})` : ""}, workspace ${prepared.workspace.name || prepared.workspace.id}`;
   let handle;
+  // However long the host takes, a reconcile pass must not count the agent as missing meanwhile.
+  services.watcher.beginCreate(id);
   try {
     handle = await hosts.use(target.serverId, (api) => api.workspaces.ref(prepared.workspace.id).agents.create({
       idempotencyKey,
@@ -183,18 +206,26 @@ export async function startDispatch(services: RemoteServices, requester: Request
     if (kind === "key_conflict") throw new RemoteError("REQUEST_KEY_CONFLICT", "The host already has this request with different content. Use a new request_key.");
     if (["outcome_unknown", "transport", "host_offline", "local_disconnected"].includes(kind)) {
       const row = await dispatches.patch(id, (current) => ({ ...current, state: "unknown", stateReason: redactSecrets(error instanceof Error ? error.message : String(error)) }));
-      return { row: row ?? claim.row, reused: false, note: "OUTCOME_UNKNOWN" };
+      return { row: row ?? claim.row, reused: false, note: "OUTCOME_UNKNOWN", retryOf: claim.retryOf };
     }
     // The host refused it (bad provider, missing workspace...): nothing was started.
     await dispatches.patch(id, (current) => ({ ...current, state: "failed", stateReason: redactSecrets(error instanceof Error ? error.message : String(error)) }));
     throw error;
+  } finally {
+    services.watcher.endCreate(id);
   }
-  const row = await dispatches.patch(id, (current) => ({ ...current, agentId: handle.id, state: current.state === "pending" || current.state === "unknown" ? "dispatched" : current.state, stateReason: null })).catch(() => null);
+  const confirmedAt = new Date().toISOString();
+  const row = await dispatches.patch(id, (current) => {
+    // The host confirmed the agent. A row a reconcile pass gave up on meanwhile is active again.
+    if (current.state === "lost") return recoverLost(current, handle.id, confirmedAt);
+    return { ...current, agentId: handle.id, state: current.state === "pending" || current.state === "unknown" ? "dispatched" : current.state, stateReason: current.state === "pending" || current.state === "unknown" ? null : current.stateReason, misses: 0 };
+  }, confirmedAt).catch(() => null);
   // The host accepted the request. Keep the original claim active so the watcher can recover the id by label.
-  if (!row) return { row: { ...claim.row, state: "dispatched", agentId: handle.id }, reused: false, note: "AGENT_ID_UNSAVED" };
+  if (!row) return { row: { ...claim.row, state: "dispatched", agentId: handle.id }, reused: false, note: "AGENT_ID_UNSAVED", retryOf: claim.retryOf };
+  if (row.notices.some((notice) => !notice.sent && !notice.orphaned)) await services.watcher.deliver(row).catch(() => undefined);
   if (target.purpose !== "bootstrap") await services.record([{ botId: requester.bot.id, linkId: target.link?.id ?? null, serverId: target.serverId, hostLabel: target.hostLabel, projectName: target.projectName, env: target.env, kind: "dispatch_started", workspaceId: prepared.workspace.id, workspaceName: prepared.workspace.name || null, agentId: handle.id, source: "bot", title: `dispatched "${title}"`, summary: foldText(task, 300), at: now }]).catch(() => undefined);
   services.watcher.track(id);
-  return { row, reused: claim.kind === "existing", note: prepared.provider.note };
+  return { row, reused: claim.kind === "existing", note: prepared.provider.note, retryOf: claim.retryOf };
 }
 
 /** A dispatch of this bot by dispatch id or remote agent id. */
@@ -215,12 +246,19 @@ export async function messageDispatch(services: RemoteServices, bot: Bot, ref: s
   const row = await myDispatch(services, bot, ref);
   if (["interrupted", "stopped", "lost"].includes(row.state)) throw new RemoteError("AGENT_CLOSED", `That agent is ${row.state}. Start a new one with delegate_task.`);
   if (!row.agentId) throw new RemoteError("OUTCOME_UNKNOWN", "That dispatch isn't confirmed on its host yet. Wait for its report.");
+  let maxConcurrent = 4;
   if (row.linkId) {
     const link = await services.links.get(row.linkId);
     if (!link || link.botId !== bot.id || link.serverId !== row.serverId) throw new RemoteError("NOT_ALLOWED", "The original project link is no longer available.");
     if (!link.allow.includes("dispatch")) throw new RemoteError("NOT_ALLOWED", `${linkLabel(link)} doesn't allow starting or steering agents.`);
+    maxConcurrent = link.maxConcurrentAgents;
   } else if (!bot.fleetAdmin) {
     throw new RemoteError("NOT_ALLOWED", "Steering agents outside linked projects requires fleet admin access.");
+  }
+  // Waking a finished agent takes a slot again, like starting one.
+  if (!isActiveDispatch(row.state)) {
+    const busy = (await services.dispatches.all()).filter((other) => other.id !== row.id && isActiveDispatch(other.state) && (row.linkId ? other.linkId === row.linkId : other.serverId === row.serverId && other.workspaceId === row.workspaceId)).length;
+    if (busy >= maxConcurrent) throw new RemoteError("MAX_CONCURRENT", `${busy} of ${maxConcurrent} agents are already active there. Wait for a report, or stop one with stop_agent.`);
   }
   const agentId = row.agentId;
   const messageId = `${row.id}:msg:${sha(requestKey?.trim() || newUuid()).slice(0, 16)}`;
@@ -241,7 +279,7 @@ export async function messageDispatch(services: RemoteServices, bot: Bot, ref: s
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   });
-  const saved = await services.dispatches.patch(row.id, (current) => ({ ...current, state: "running", pendingPermission: null, stateReason: null, misses: 0 }));
+  const saved = await services.dispatches.patch(row.id, (current) => ({ ...current, state: "running", followUps: current.followUps + 1, pendingPermission: null, stateReason: null, misses: 0 }));
   services.watcher.track(row.id);
   return saved ?? row;
 }
@@ -276,7 +314,7 @@ export async function checkDispatch(services: RemoteServices, bot: Bot, ref: str
   }
 }
 
-/** Stops a dispatched agent: denies a pending permission with interrupt, else reloads to cut the turn. */
+/** Stops a dispatched agent: withdraws this bot's queued follow-ups, denies a pending permission with interrupt, else reloads to cut the turn. */
 export async function stopDispatch(services: RemoteServices, bot: Bot, ref: string, archive: boolean): Promise<Dispatch> {
   const row = await myDispatch(services, bot, ref);
   if (!row.agentId) throw new RemoteError("OUTCOME_UNKNOWN", "No confirmed remote agent id. Nothing was stopped or archived. Check again after reconciliation.");
@@ -287,13 +325,41 @@ export async function stopDispatch(services: RemoteServices, bot: Bot, ref: stri
     const snapshot = (await handle.refresh())?.agent as AgentView | undefined;
     if (!snapshot) throw new RemoteError("NOT_FOUND", "The remote agent could not be found. Stop and archive are unconfirmed.");
     if (snapshot.archivedAt) return;
+    // Follow-ups this dispatch queued would start a new turn right after the interrupt.
+    await withdrawFollowUps(handle, row.id);
     const permission = snapshot.pendingPermissions?.[0];
     if (permission) await handle.respondToPermission({ requestId: permission.id, response: { behavior: "deny", message: `Stopped by ${bot.name}.`, interrupt: true } as never });
-    else if (snapshot.status === "running" || snapshot.status === "initializing") await handle.reload();
+    else if (snapshot.status === "running" || snapshot.status === "initializing") {
+      await handle.reload();
+      // A follow-up already being dispatched can't be withdrawn: cut its turn too.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const after = (await handle.refresh().catch(() => null))?.agent as AgentView | undefined;
+        if (!after || (after.status !== "running" && after.status !== "initializing")) break;
+        await withdrawFollowUps(handle, row.id);
+        await handle.reload();
+      }
+    }
     if (archive) await handle.archive();
   });
   const saved = await services.dispatches.patch(row.id, (current) => ({ ...current, state: "stopped", stateReason: `Stopped by ${bot.name}.`, pendingPermission: null }));
   return saved ?? row;
+}
+
+/** Withdraws the follow-ups message_agent queued for this dispatch (their ids start with `${dispatchId}:msg:`). Best effort: older hosts have no queue API. */
+async function withdrawFollowUps(handle: unknown, dispatchId: string): Promise<number> {
+  const queue = (handle as { queue?: { list(): Promise<{ items: { id: string; state?: string }[] }>; withdraw(id: string): Promise<{ withdrawn: boolean }> } }).queue;
+  if (!queue) return 0;
+  let withdrawn = 0;
+  try {
+    const { items } = await queue.list();
+    for (const item of items) {
+      if (!item.id.startsWith(`${dispatchId}:msg:`)) continue;
+      if ((await queue.withdraw(item.id).catch(() => ({ withdrawn: false }))).withdrawn) withdrawn++;
+    }
+  } catch {
+    // The interrupt below still happens, and is repeated if a follow-up starts a turn anyway.
+  }
+  return withdrawn;
 }
 
 /** One line per dispatch for tools and prompts. */

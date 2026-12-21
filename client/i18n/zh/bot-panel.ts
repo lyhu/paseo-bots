@@ -366,4 +366,11 @@ export const botPanel: Record<string, string> = {
   "Missing": "已不存在",
   "Unchecked": "未检查",
   "Environment label": "环境标签",
+  "Agents at once": "同时运行的 Agent 数",
+  "How many agents the bot may run here at the same time (1-8). The bot can lower it, not raise it.": "Bot 在这里最多同时运行几个 Agent（1–8）。Bot 自己只能调低，不能调高。",
+  "Enter a whole number from 1 to 8": "请输入 1 到 8 之间的整数",
+  "Agent provider": "Agent 的 Provider",
+  "Provider for agents started here, such as claude or codex. Empty uses the bot's own when the host has it.": "在这里启动 Agent 时使用的 Provider，例如 claude 或 codex。留空时，若该主机有 Bot 自己的 Provider 就用它。",
+  "Agent model": "Agent 的模型",
+  "Model for that provider. Empty uses its default.": "该 Provider 的模型。留空使用其默认模型。",
 };

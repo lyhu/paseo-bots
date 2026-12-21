@@ -36,7 +36,11 @@ export function classifyRemoteError(error: unknown): RemoteErrorKind {
   const text = message(error);
   const code = (error as { code?: unknown } | null)?.code;
   if (code === "agent_request_key_conflict" || /agent_request_key_conflict/.test(text)) return "key_conflict";
-  if (code === "agent_request_outcome_unknown" || /outcome_unknown|timed? ?out|timeout/i.test(text)) return "outcome_unknown";
+  if (code === "agent_request_outcome_unknown" || code === "DAEMON_REQUEST_TIMEOUT" || /outcome_unknown/i.test(text)) return "outcome_unknown";
+  // The host answered with an error (DaemonRpcError): a definite refusal even when its text says
+  // "timeout" (a provider that timed out starting). Only a missing answer leaves the outcome unknown.
+  const answered = (error as { name?: unknown } | null)?.name === "DaemonRpcError";
+  if (!answered && /timed? ?out|timeout/i.test(text)) return "outcome_unknown";
   if (/daemon client closed/i.test(text)) return "local_disconnected";
   if (/transport not connected/i.test(text)) return "transport";
   if (/\bhost\b.*\b(disconnected|offline|not online|unreachable)\b|paseo host is disconnected|no route to host|host .* not found/i.test(text)) return "host_offline";

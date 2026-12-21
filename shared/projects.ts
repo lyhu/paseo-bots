@@ -119,6 +119,8 @@ export const DispatchSchema = z.object({
   stateReason: z.string().nullable().default(null),
   /** Finished turns observed, part of the report id so identical replies still report. */
   turns: z.number().int().default(0),
+  /** Follow-ups sent with message_agent, part of the report id so a repeated failure after a retry still reports. */
+  followUps: z.number().int().default(0),
   lastReply: z.string().max(8000).nullable().default(null),
   pendingPermission: z.object({ id: z.string(), title: z.string() }).nullable().default(null),
   misses: z.number().int().default(0),
@@ -207,7 +209,8 @@ const ENV_WORDS: [string, RegExp][] = [
 export function guessEnv(...texts: (string | null | undefined)[]): string {
   for (const source of texts) {
     if (!source) continue;
-    const text = source.replace(/[_./:-]+/g, " ").replace(/\bpre +prod(uction)?\b/gi, "preprod");
+    // A home folder names a user, not a role: /home/dev/shop isn't a dev copy.
+    const text = source.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "").replace(/[_./:-]+/g, " ").replace(/\bpre +prod(uction)?\b/gi, "preprod");
     for (const [env, pattern] of ENV_WORDS) if (pattern.test(text)) return env;
   }
   return "";

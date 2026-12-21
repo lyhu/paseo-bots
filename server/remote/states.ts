@@ -24,6 +24,8 @@ export type Observation =
   | { kind: "host_offline"; reason: string };
 
 export const REPLY_IN_REPORT = 4_000;
+/** A dispatch without a confirmed agent id may still be being created on a slow host: not lost before this. */
+export const UNCONFIRMED_GRACE_MS = 10 * 60_000;
 
 function permissionOf(agent: AgentView | null | undefined): Dispatch["pendingPermission"] {
   const first = agent?.pendingPermissions?.[0];
@@ -31,7 +33,7 @@ function permissionOf(agent: AgentView | null | undefined): Dispatch["pendingPer
   return { id: first.id, title: foldText(redactSecrets(first.title || first.name || first.description || "a permission request"), 200) };
 }
 
-/** The row after an observation. Rows that are stopped, interrupted or lost never change again. */
+/** The row after an observation. Rows that are stopped, interrupted or lost never change again (except a lost create that turns up, see recoverLost). */
 export function nextState(row: Dispatch, observation: Observation, now: string): Dispatch {
   if (CLOSED_DISPATCH_STATES.includes(row.state)) return row;
   const online = { misses: 0, offlineSince: null, offlineNotified: false } as const;
@@ -39,7 +41,10 @@ export function nextState(row: Dispatch, observation: Observation, now: string):
     case "missing": {
       if (!isActiveDispatch(row.state)) return row;
       const misses = row.misses + 1;
-      return misses >= 2 ? { ...row, misses, state: "lost", stateReason: "The remote agent can't be found on its host." } : { ...row, misses };
+      // A known agent that vanished is gone after two reads. A create that was never confirmed may
+      // still be under way on a slow host: only call it lost after several reads and a grace period.
+      const lost = row.agentId ? misses >= 2 : misses >= 3 && Date.parse(now) - Date.parse(row.createdAt) >= UNCONFIRMED_GRACE_MS;
+      return lost ? { ...row, misses, state: "lost", stateReason: "The remote agent can't be found on its host." } : { ...row, misses };
     }
     case "host_offline": {
       if (!["dispatched", "running", "needs_input"].includes(row.state)) return row;
@@ -84,7 +89,11 @@ function clip(text: string | null | undefined): string | null {
 /** Whether moving from `before` to `after` is worth telling the bot chat. */
 export function reportable(before: Dispatch, after: Dispatch): boolean {
   if (after.state === "done") return before.state !== "done" || after.turns !== before.turns;
-  if (after.state === "needs_input") return before.state !== "needs_input" || before.pendingPermission?.id !== after.pendingPermission?.id;
+  if (after.state === "needs_input") {
+    if (before.state !== "needs_input") return true;
+    // The id of a request first seen without one ("") is the same request, not a new one.
+    return Boolean(after.pendingPermission?.id) && Boolean(before.pendingPermission?.id) && before.pendingPermission?.id !== after.pendingPermission?.id;
+  }
   if (["failed", "interrupted", "lost"].includes(after.state)) return before.state !== after.state;
   return false;
 }
@@ -113,7 +122,7 @@ export function reportText(row: Dispatch, kind: "state" | "offline" = "state"): 
       break;
     }
     case "needs_input":
-      lines.push(`state: waiting for approval — ${row.pendingPermission?.title ?? "a permission request"}`);
+      lines.push(`state: waiting for approval — ${row.pendingPermission?.title ?? "a permission request"}${row.pendingPermission?.id ? ` [request ${row.pendingPermission.id}]` : ""}`);
       lines.push(`Next: ask the user to approve or deny it in Paseo on host ${row.hostLabel || row.serverId}, or end the agent with stop_agent.`);
       break;
     case "failed":
@@ -128,15 +137,26 @@ export function reportText(row: Dispatch, kind: "state" | "offline" = "state"): 
       lines.push(`state: lost — ${row.stateReason ?? "the agent can't be found"}`);
       lines.push("Next: don't assume the task ran. Tell the user; dispatch again with a new request_key only if it's still needed.");
       break;
+    case "dispatched":
+    case "running":
+      // Only sent when a dispatch reported lost turns up after all.
+      lines.push("state: running — the agent was found on its host after all, so the earlier \"lost\" report no longer applies. Don't dispatch it again; its result will be reported here.");
+      break;
     default:
       lines.push(`state: ${row.state}`);
   }
   return redactSecrets(lines.join("\n"));
 }
 
+/**
+ * Deterministic per event: the state, the finished turns, the follow-ups sent and the pending request,
+ * so a second approval request with the same title, or the same failure after a retry, still reports.
+ */
 export function reportId(row: Dispatch, text: string, kind: "state" | "offline" = "state"): string {
   const hash = createHash("sha256").update(text).digest("hex").slice(0, 12);
-  return kind === "offline" ? `pbw:${row.id}:offline:${row.offlineSince ?? ""}:${hash}` : `pbw:${row.id}:${row.state}:${row.turns}:${hash}`;
+  if (kind === "offline") return `pbw:${row.id}:offline:${row.offlineSince ?? ""}:${hash}`;
+  const event = createHash("sha256").update([row.followUps, row.state === "needs_input" ? row.pendingPermission?.id ?? "" : ""].join("\0")).digest("hex").slice(0, 8);
+  return `pbw:${row.id}:${row.state}:${row.turns}:${event}:${hash}`;
 }
 
 /** Adds the report for a transition to the row's outbox (unsent, or sent when the tool already returned it). */
@@ -148,6 +168,17 @@ export function withReport(row: Dispatch, kind: "state" | "offline", now: string
   // Bound delivered history without consuming entries still in the outbox.
   const notices = [...row.notices, notice];
   return { ...row, notices: notices.filter((item, i) => i >= notices.length - 30 || (!item.sent && !item.orphaned)) };
+}
+
+/**
+ * A dispatch reported lost whose agent turns up after all (a slow create that succeeded): it's
+ * active again. An unsent "lost" report is dropped; one the chat already got is corrected.
+ */
+export function recoverLost(row: Dispatch, agentId: string, now: string): Dispatch {
+  const toldLost = row.notices.some((notice) => notice.state === "lost" && notice.sent);
+  const notices = row.notices.filter((notice) => !(notice.state === "lost" && !notice.sent));
+  const revived: Dispatch = { ...row, agentId, state: "dispatched", stateReason: null, misses: 0, notices };
+  return toldLost ? withReport(revived, "state", now) : revived;
 }
 
 // ---------------------------------------------------------------- identity
