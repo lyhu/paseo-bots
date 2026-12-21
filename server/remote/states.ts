@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { foldText } from "../../shared/activity";
+import { foldText, redactSecrets } from "../../shared/activity";
 import { CLOSED_DISPATCH_STATES, isActiveDispatch, type Dispatch, type DispatchNotice } from "../../shared/projects";
 
 // Pure rules of the dispatch ledger: how what the remote host reports moves a
@@ -28,7 +28,7 @@ export const REPLY_IN_REPORT = 4_000;
 function permissionOf(agent: AgentView | null | undefined): Dispatch["pendingPermission"] {
   const first = agent?.pendingPermissions?.[0];
   if (!first) return null;
-  return { id: first.id, title: foldText(first.title || first.name || first.description || "a permission request", 200) };
+  return { id: first.id, title: foldText(redactSecrets(first.title || first.name || first.description || "a permission request"), 200) };
 }
 
 /** The row after an observation. Rows that are stopped, interrupted or lost never change again. */
@@ -43,7 +43,7 @@ export function nextState(row: Dispatch, observation: Observation, now: string):
     }
     case "host_offline": {
       if (!["dispatched", "running", "needs_input"].includes(row.state)) return row;
-      return { ...row, state: "host_offline", stateReason: observation.reason, offlineSince: row.offlineSince ?? now };
+      return { ...row, state: "host_offline", stateReason: redactSecrets(observation.reason), offlineSince: row.offlineSince ?? now };
     }
     case "finished": {
       if (observation.status === "permission") {
@@ -51,7 +51,7 @@ export function nextState(row: Dispatch, observation: Observation, now: string):
       }
       if (observation.status === "error") {
         if (!isActiveDispatch(row.state)) return row;
-        return { ...row, ...online, state: "failed", stateReason: observation.error ?? "The agent stopped with an error.", pendingPermission: null };
+        return { ...row, ...online, state: "failed", stateReason: redactSecrets(observation.error ?? "The agent stopped with an error."), pendingPermission: null };
       }
       if (!isActiveDispatch(row.state)) return row;
       return { ...row, ...online, state: "done", turns: row.turns + 1, lastReply: clip(observation.reply ?? row.lastReply), pendingPermission: null, stateReason: null };
@@ -68,7 +68,7 @@ export function nextState(row: Dispatch, observation: Observation, now: string):
       const permission = permissionOf(agent);
       if (permission) return { ...row, ...online, state: "needs_input", pendingPermission: permission, stateReason: null };
       if (status === "running" || status === "initializing") return { ...row, ...online, state: "running", pendingPermission: null, stateReason: null };
-      if (status === "error") return { ...row, ...online, state: "failed", stateReason: agent.lastError ?? "The agent stopped with an error.", pendingPermission: null };
+      if (status === "error") return { ...row, ...online, state: "failed", stateReason: redactSecrets(agent.lastError ?? "The agent stopped with an error."), pendingPermission: null };
       // idle
       return { ...row, ...online, state: "done", turns: row.turns + 1, lastReply: clip(observation.reply ?? row.lastReply), pendingPermission: null, stateReason: null };
     }
@@ -77,6 +77,7 @@ export function nextState(row: Dispatch, observation: Observation, now: string):
 
 function clip(text: string | null | undefined): string | null {
   if (!text) return text ?? null;
+  text = redactSecrets(text);
   return text.length > 8000 ? `${text.slice(0, 7980)}\n[cut]` : text;
 }
 
@@ -101,7 +102,7 @@ export function reportText(row: Dispatch, kind: "state" | "offline" = "state"): 
   ];
   if (kind === "offline") {
     lines.push(`state: host offline — ${row.stateReason ?? "the host disconnected"}. The agent may still be working there; you'll get another report when the host is back.`);
-    return lines.join("\n");
+    return redactSecrets(lines.join("\n"));
   }
   switch (row.state) {
     case "done": {
@@ -130,7 +131,7 @@ export function reportText(row: Dispatch, kind: "state" | "offline" = "state"): 
     default:
       lines.push(`state: ${row.state}`);
   }
-  return lines.join("\n");
+  return redactSecrets(lines.join("\n"));
 }
 
 export function reportId(row: Dispatch, text: string, kind: "state" | "offline" = "state"): string {
@@ -144,7 +145,9 @@ export function withReport(row: Dispatch, kind: "state" | "offline", now: string
   const messageId = reportId(row, text, kind);
   if (row.notices.some((notice) => notice.messageId === messageId)) return row;
   const notice: DispatchNotice = { messageId, state: kind === "offline" ? "host_offline" : row.state, text, sent, orphaned: false, at: now };
-  return { ...row, notices: [...row.notices, notice].slice(-30) };
+  // Bound delivered history without consuming entries still in the outbox.
+  const notices = [...row.notices, notice];
+  return { ...row, notices: notices.filter((item, i) => i >= notices.length - 30 || (!item.sent && !item.orphaned)) };
 }
 
 // ---------------------------------------------------------------- identity

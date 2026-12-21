@@ -89,7 +89,7 @@ export const DispatchNoticeSchema = z.object({
   state: z.string(),
   text: z.string().max(12_000),
   sent: z.boolean(),
-  /** The bot chat is gone or archived; shown in the Inbox only. */
+  /** The bot chat is gone or archived; shown in the project's remote agent panel. */
   orphaned: z.boolean().default(false),
   at: z.string(),
 });
@@ -126,7 +126,7 @@ export const DispatchSchema = z.object({
   offlineNotified: z.boolean().default(false),
   /** Provider/model the agent was started with, for the record. */
   provider: z.string().default(""),
-  notices: z.array(DispatchNoticeSchema).max(30).default([]),
+  notices: z.array(DispatchNoticeSchema).default([]),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -205,8 +205,11 @@ const ENV_WORDS: [string, RegExp][] = [
 
 /** dev / test / staging / prod from a host label, path or branch; "" when nothing says. */
 export function guessEnv(...texts: (string | null | undefined)[]): string {
-  const text = texts.filter(Boolean).join(" ").replace(/[_./:-]+/g, " ");
-  for (const [env, pattern] of ENV_WORDS) if (pattern.test(text)) return env;
+  for (const source of texts) {
+    if (!source) continue;
+    const text = source.replace(/[_./:-]+/g, " ").replace(/\bpre +prod(uction)?\b/gi, "preprod");
+    for (const [env, pattern] of ENV_WORDS) if (pattern.test(text)) return env;
+  }
   return "";
 }
 

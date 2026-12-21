@@ -13,7 +13,7 @@ export const memoryListRpc = defineRpc({
 export const memoryReadRpc = defineRpc({
   name: "bots.memory.read",
   input: z.object({ botId: BotId, name: MemoryFileName }),
-  output: z.object({ text: z.string(), revision: z.string().nullable() }),
+  output: z.object({ text: z.string(), revision: z.string().nullable(), readOnly: z.boolean().optional() }),
 });
 
 export const memoryWriteRpc = defineRpc({

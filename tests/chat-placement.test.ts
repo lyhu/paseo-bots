@@ -3,8 +3,8 @@ import { startBotChat, type ChatApi } from "../shared/chat";
 import { EMPTY_LIBRARY } from "../shared/bot";
 import { makeBot } from "./helpers";
 
-function fixture(background: boolean) {
-  const snapshot = { projectId: "project", projectRootPath: "/bots", workspaceDirectory: "/bots/inbox", title: "Inbox", background };
+function fixture(background: boolean, projectId: string | null = "project") {
+  const snapshot = { projectId, projectRootPath: projectId ? "/bots" : null, workspaceDirectory: "/bots/inbox", title: "Inbox", background };
   const handle = {
     current: () => snapshot,
     refresh: async () => snapshot,
@@ -18,7 +18,7 @@ function fixture(background: boolean) {
     providers: { snapshot: async () => ({ entries: [] }) },
   } satisfies ChatApi;
   const start = () => startBotChat(api, { bot: makeBot({ model: "model" }), library: EMPTY_LIBRARY, placement: { path: "/bots/inbox", projectRoot: "/bots" }, prompt: "Hello", systemPrompt: "Help" });
-  return { api, start };
+  return { api, start, handle };
 }
 
 describe("bot chat placement", () => {
@@ -27,6 +27,14 @@ describe("bot chat placement", () => {
     expect(await start()).toBe("chat");
     expect(api.workspaces.create).toHaveBeenCalledWith({ title: "Inbox", background: true, source: { kind: "directory", path: "/bots/inbox", projectId: "project" } });
     expect(api.workspaces.ref).not.toHaveBeenCalled();
+  });
+
+  it("fails without archiving the folder when Paseo opens a projectless workspace", async () => {
+    const { api, start, handle } = fixture(false, null);
+    await expect(start()).rejects.toThrow("Paseo didn't register the Bots project");
+    expect(api.workspaces.open).toHaveBeenCalledWith("/bots");
+    expect(handle.archive).not.toHaveBeenCalled();
+    expect(api.workspaces.create).not.toHaveBeenCalled();
   });
 
   it("discovers and reuses the bot's background workspace", async () => {

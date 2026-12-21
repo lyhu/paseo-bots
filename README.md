@@ -145,9 +145,11 @@ Whether a bot may ask others for help is set in its settings under **Permissions
 
 ### Projects across hosts
 
-Connect your other Paseo machines to the host running Bots (`paseo host add ws://10.0.0.11:6767 --label dev-node`), create a bot from the **Bot Builder** role, and ask it for a bot that leads your project. It finds the project's copies on every host, proposes the bot on a card, and links the copies once you save. From then on, talk to the lead bot: it starts agents in the right copy (`delegate_task`), the agent's report comes back to the chat, and what it learns goes into `memory/projects.md` and every new chat. Work people do directly on those hosts shows up under **Project activity**. Bots ask each other with `ask_bot`; the **Fleet Ops** role answers from memory or collects live facts with agents on the hosts.
+Use the local checkout instructions above to try this branch. Connect other Paseo machines from the host running Bots (for example, `paseo host add ssh://dev@buildbox --label dev-node`). Keep the bots themselves on the plugin host. Ask **Bot Builder** to find your project's copies and propose a **Project Lead**. Review the hosts, paths and permissions, save the card, then confirm the lead's links under **Projects**. If linking did not continue after saving, ask the builder to link the verified copies.
 
-Manage links in a bot's settings under **Projects**. Step-by-step guide (Chinese): [docs/projects-guide.zh-CN.md](docs/projects-guide.zh-CN.md); design: [ADR 0001](docs/adr/0001-project-links-and-remote-dispatch.md).
+The lead starts agents with `delegate_task` and receives their reports in the original chat. It uses link notes and recent activity in new chats. You can inspect the generated summary in `memory/projects.md` or `memory/projects.generated.md`. A periodic scan picks up direct work in visible workspaces. **Fleet Ops** can answer `ask_bot` requests from memory or collect fresh results on linked hosts.
+
+See the [step-by-step guide in Chinese](docs/projects-guide.zh-CN.md) and [ADR 0001](docs/adr/0001-project-links-and-remote-dispatch.md).
 
 ### Skills & Tools
 

@@ -31,6 +31,7 @@ export function ProjectsSection({ colors, bot, localHost, onPatch }: PanelProps)
   const list = useRpc(projectsListRpc);
   const query = useQuery({ queryKey: listKey(bot.id), queryFn: () => list({ botId: bot.id }), refetchInterval: 15_000, enabled: host.isLocal });
   const [open, setOpen] = useState<string | null>(null);
+  const [agent, setAgent] = useState<string | null>(null);
   const [finding, setFinding] = useState(false);
 
   if (!host.isLocal) return <Alert colors={colors} title={tr("Projects belong to bots on this host")} description={tr("Project links, remote agents and their memory are kept by the host the plugin runs on.")} />;
@@ -39,7 +40,8 @@ export function ProjectsSection({ colors, bot, localHost, onPatch }: PanelProps)
   const dispatches = (query.data?.dispatches ?? []).slice().reverse();
   const activity = query.data?.activity ?? [];
   const active = dispatches.filter((row) => isActiveDispatch(row.state));
-  const recent = dispatches.filter((row) => !isActiveDispatch(row.state)).slice(0, 8);
+  const recent = dispatches.filter((row) => !isActiveDispatch(row.state)).filter((row, index) => index < 8 || row.notices.some((notice) => notice.orphaned));
+  const selected = dispatches.find((row) => row.id === agent);
   const openLink = links.find((link) => link.id === open) ?? null;
 
   return (
@@ -50,7 +52,8 @@ export function ProjectsSection({ colors, bot, localHost, onPatch }: PanelProps)
         trailing={<SectionLink colors={colors} icon="Search" label={tr("Find projects")} onPress={() => setFinding(true)} />}
       >
         <SettingsCard>
-          {links.length === 0 ? <CardNote colors={colors} loading={query.isLoading} text={query.isLoading ? tr("Loading...") : tr("No linked projects yet. Find projects, or ask the bot to link its project.")} /> : null}
+          {query.error ? <Alert colors={colors} variant="error" description={errorText(query.error)} actionLabel={tr("Retry")} onAction={() => void query.refetch()} /> : null}
+          {!query.error && links.length === 0 ? <CardNote colors={colors} loading={query.isLoading} text={query.isLoading ? tr("Loading...") : tr("No linked projects yet. Find projects, or ask the bot to link its project.")} /> : null}
           {links.map((link) => (
             <DrillRow
               key={link.id}
@@ -66,18 +69,25 @@ export function ProjectsSection({ colors, bot, localHost, onPatch }: PanelProps)
 
       <SettingsSection title={tr("Remote agents")} info={tr("Agents the bot started in its projects. Reports come back to the chat that started them.")}>
         <SettingsCard>
-          {active.length + recent.length === 0 ? <CardNote colors={colors} text={tr("No agents yet")} /> : null}
+          {query.data && active.length + recent.length === 0 ? <CardNote colors={colors} text={tr("No agents yet")} /> : null}
           {[...active, ...recent].map((row) => (
-            <SettingsRow key={row.id} label={row.title} hint={`${row.projectName || "?"}@${row.env || row.hostLabel} · ${formatRelativeTime(row.updatedAt, locale)}${row.pendingPermission ? ` · ${row.pendingPermission.title}` : ""}`}>
-              <StatusBadge colors={colors} label={row.state.replace("_", " ")} variant={STATE_VARIANT[row.state] ?? "muted"} />
-            </SettingsRow>
+            <DrillRow
+              key={row.id}
+              colors={colors}
+              label={row.title}
+              hint={[`${row.projectName || "?"}@${row.env || row.hostLabel}`, formatRelativeTime(row.updatedAt, locale), row.pendingPermission?.title, row.stateReason || row.lastReply].filter(Boolean).join(" · ")}
+              hintLines={2}
+              error={row.notices.some((notice) => notice.orphaned) ? tr("Report could not reach the original chat") : null}
+              trailing={<StatusBadge colors={colors} label={row.state.replace("_", " ")} variant={STATE_VARIANT[row.state] ?? "muted"} />}
+              onPress={() => setAgent(row.id)}
+            />
           ))}
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title={tr("Project activity")} info={tr("What happened in the linked projects, by the bot's agents or by people working on the hosts directly. It also goes into the bot's daily log and memory/projects.md.")}>
+      <SettingsSection title={tr("Project activity")} info={tr("What happened in the linked projects, by the bot's agents or by people working on the hosts directly. It also goes into the bot's daily log and project memory.")}>
         <SettingsCard>
-          {activity.length === 0 ? <CardNote colors={colors} text={tr("Nothing recorded yet")} /> : null}
+          {query.data && activity.length === 0 ? <CardNote colors={colors} text={tr("Nothing recorded yet")} /> : null}
           {activity.slice(0, 15).map((entry) => (
             <ActivityRow key={entry.id} colors={colors} entry={entry} />
           ))}
@@ -92,7 +102,20 @@ export function ProjectsSection({ colors, bot, localHost, onPatch }: PanelProps)
         </SettingsCard>
       </SettingsSection>
 
-      {openLink ? <LinkSheet colors={colors} link={openLink} onClose={() => setOpen(null)} /> : null}
+      {selected ? (
+        <Modal title={selected.title} open onOpenChange={(value) => !value && setAgent(null)}>
+          <Modal.Content>
+            <Text selectable style={{ fontSize: ui(13), color: colors.foregroundMuted }}>{[selected.hostLabel || selected.serverId, selected.workspaceName, selected.agentId, selected.state].filter(Boolean).join(" · ")}</Text>
+            {selected.pendingPermission ? <Alert colors={colors} variant="warning" description={selected.pendingPermission.title} /> : null}
+            {selected.stateReason ? <Alert colors={colors} description={selected.stateReason} /> : null}
+            {selected.lastReply ? <Text selectable style={{ fontSize: ui(14), color: colors.foreground }}>{selected.lastReply}</Text> : null}
+            {selected.notices.filter((notice) => notice.orphaned).map((notice) => (
+              <Alert key={notice.messageId} colors={colors} variant="warning" title={tr("Report could not reach the original chat")} description={notice.text} />
+            ))}
+          </Modal.Content>
+        </Modal>
+      ) : null}
+      {openLink ? <LinkSheet key={openLink.id} colors={colors} link={openLink} active={active.some((row) => row.linkId === openLink.id)} onClose={() => setOpen(null)} /> : null}
       {finding ? <FindSheet colors={colors} botId={bot.id} linked={links} onClose={() => setFinding(false)} /> : null}
     </>
   );
@@ -113,7 +136,7 @@ function ActivityRow({ colors, entry }: { colors: Colors; entry: Activity }) {
   );
 }
 
-function LinkSheet({ colors, link, onClose }: { colors: Colors; link: ProjectLink; onClose(): void }) {
+function LinkSheet({ colors, link, active, onClose }: { colors: Colors; link: ProjectLink; active: boolean; onClose(): void }) {
   const tr = useT();
   const { locale } = useI18n();
   const toast = useToast();
@@ -121,11 +144,20 @@ function LinkSheet({ colors, link, onClose }: { colors: Colors; link: ProjectLin
   const update = useRpc(projectsUpdateRpc);
   const unlink = useRpc(projectsUnlinkRpc);
   const verify = useRpc(projectsVerifyRpc);
+  const [initial] = useState(link);
   const [env, setEnv] = useState(link.env);
   const [purpose, setPurpose] = useState(link.purpose);
   const [notes, setNotes] = useState(link.notes);
   const [allow, setAllow] = useState(link.allow);
   const [busy, setBusy] = useState(false);
+  const patch = {
+    ...(env.trim() !== initial.env ? { env: env.trim() } : {}),
+    ...(purpose !== initial.purpose ? { purpose } : {}),
+    ...(notes !== initial.notes ? { notes } : {}),
+    ...(allow.length !== initial.allow.length || allow.some((action) => !initial.allow.includes(action)) ? { allow } : {}),
+  };
+  const changed = Object.keys(patch) as (keyof typeof patch)[];
+  const expected = Object.fromEntries(changed.map((key) => [key, initial[key]]));
   const refresh = () => queryClient.invalidateQueries({ queryKey: listKey(link.botId) });
 
   const run = async (work: () => Promise<unknown>, close: boolean) => {
@@ -136,6 +168,7 @@ function LinkSheet({ colors, link, onClose }: { colors: Colors; link: ProjectLin
       if (close) onClose();
     } catch (error) {
       toast.error(errorText(error));
+      void refresh();
     } finally {
       setBusy(false);
     }
@@ -143,7 +176,7 @@ function LinkSheet({ colors, link, onClose }: { colors: Colors; link: ProjectLin
   const toggle = (action: ProjectLink["allow"][number], on: boolean) => setAllow((current) => (on ? [...new Set([...current, action])] : current.filter((entry) => entry !== action)));
   const remove = async () => {
     if (!(await confirmDialog({ title: tr("Unlink project"), message: translate(locale, "Unlink {{name}}? Its notes are removed; the project itself stays on its host.", { name: linkLabel(link) }), confirmLabel: tr("Unlink"), destructive: true }))) return;
-    await run(() => unlink({ id: link.id, force: true }), true);
+    await run(() => unlink({ id: link.id }), true);
   };
   const workspaces = link.workspaces.filter((workspace) => !workspace.archived);
 
@@ -170,9 +203,10 @@ function LinkSheet({ colors, link, onClose }: { colors: Colors; link: ProjectLin
             </View>
           ))}
         </SettingsCard>
-        <SheetActions leading={<Button colors={colors} variant="ghost" icon="Trash2" label={tr("Unlink")} disabled={busy} onPress={() => void remove()} />}>
+        {active ? <Alert colors={colors} variant="warning" description={tr("Stop active agents or wait for them to finish before unlinking.")} /> : null}
+        <SheetActions leading={<Button colors={colors} variant="ghost" icon="Trash2" label={tr("Unlink")} disabled={busy || active} onPress={() => void remove()} />}>
           <Button colors={colors} variant="ghost" icon="RefreshCw" label={tr("Check")} disabled={busy} onPress={() => void run(() => verify({ id: link.id }), false)} />
-          <Button colors={colors} variant="default" label={busy ? tr("Saving...") : tr("Save")} disabled={busy} onPress={() => void run(() => update({ id: link.id, patch: { env, purpose, notes, allow } }), true)} />
+          <Button colors={colors} variant="default" label={busy ? tr("Saving...") : tr("Save")} disabled={busy || !changed.length} onPress={() => void run(() => update({ id: link.id, patch, expected }), true)} />
         </SheetActions>
       </Modal.Content>
     </Modal>
@@ -187,9 +221,13 @@ function FindSheet({ colors, botId, linked, onClose }: { colors: Colors; botId: 
   const discover = useRpc(projectsDiscoverRpc);
   const link = useRpc(projectsLinkRpc);
   const [text, setText] = useState("");
-  const [search, setSearch] = useState<string | null>("");
+  const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
-  const result = useQuery({ queryKey: ["paseo-bots", "projects-discover", search], queryFn: () => discover(search ? { query: search } : {}), enabled: search !== null });
+  const result = useQuery({ queryKey: ["paseo-bots", "projects-discover", search], queryFn: () => discover(search ? { query: search } : {}) });
+  const submit = () => {
+    if (text.trim() === search) void result.refetch();
+    else setSearch(text.trim());
+  };
   const isLinked = (copy: ProjectCandidateRow) => linked.some((entry) => entry.serverId === copy.serverId && entry.projectId === copy.projectId);
 
   const add = async (copies: ProjectCandidateRow[]) => {
@@ -213,13 +251,14 @@ function FindSheet({ colors, botId, linked, onClose }: { colors: Colors; botId: 
       <Modal.Content>
         <Text style={{ fontSize: ui(13), color: colors.foregroundMuted }}>{tr("Searches the projects on this host and every connected host. Copies with the same git remote or folder name are grouped.")}</Text>
         <SettingsCard>
-          <InputField colors={colors} label={tr("Project name")} hint={tr("Words from its name, repo or folder; empty lists everything")} initialValue="" onChangeText={setText} onSubmitEditing={() => setSearch(text.trim())} />
+          <InputField colors={colors} label={tr("Project name")} hint={tr("Words from its name, repo or folder; empty lists everything")} initialValue="" onChangeText={setText} onSubmitEditing={submit} />
         </SettingsCard>
         <SheetActions>
-          <Button colors={colors} variant="default" icon="Search" label={result.isFetching ? tr("Searching...") : tr("Search")} disabled={result.isFetching} onPress={() => setSearch(text.trim())} />
+          <Button colors={colors} variant="default" icon="Search" label={result.isFetching ? tr("Searching...") : tr("Search")} disabled={result.isFetching} onPress={submit} />
         </SheetActions>
         {hosts.length ? <Text style={{ fontSize: ui(12), color: colors.foregroundMuted }}>{hosts.map((entry) => `${entry.hostLabel}: ${entry.status}${entry.error ? ` (${entry.error})` : ""}`).join(" · ")}</Text> : null}
-        {groups.length === 0 && !result.isFetching ? <CardNote colors={colors} text={tr("No matching projects")} /> : null}
+        {result.error ? <Alert colors={colors} variant="error" description={errorText(result.error)} /> : null}
+        {!result.error && groups.length === 0 && !result.isFetching ? <CardNote colors={colors} text={tr("No matching projects")} /> : null}
         {groups.map((group) => {
           const open = group.copies.filter((copy) => !isLinked(copy));
           return (

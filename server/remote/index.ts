@@ -1,10 +1,10 @@
-import { foldText } from "../../shared/activity";
+import { foldText, redactSecrets } from "../../shared/activity";
 import { isBotLocal, type Bot } from "../../shared/bot";
 import { groupName, isActiveDispatch, linkLabel, projectGroup, type Activity, type LinkAction, type LinkDefaults, type ProjectLink } from "../../shared/projects";
 import type { BotsHost } from "../host";
-import { candidatesOf, discoverProjects, parseCandidateRef, readHostProjects, type DiscoveryResult } from "./discovery";
+import { candidatesOf, discoverProjects, parseCandidateRef, readHostProjects, resolveHost, type DiscoveryResult } from "./discovery";
 import { RemoteError, RemoteHosts } from "./hosts";
-import { logActivity, projectsPrompt, projectsTopic, writeProjectsTopic } from "./memory";
+import { cleanProjectsTopic, logActivity, projectsPrompt, projectsTopic, writeProjectsTopic } from "./memory";
 import { ActivityObserver } from "./observer";
 import { ActivityStore, DispatchStore, LinkStore } from "./stores";
 import { RemoteWatcher, type WatcherOptions } from "./watcher";
@@ -40,6 +40,8 @@ export class RemoteServices {
   readonly observer: ActivityObserver;
   private readonly memoryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private started = false;
+  private unsubscribe?: () => void;
+  private first?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly host: BotsHost, options: RemoteServicesOptions = {}) {
     this.hosts = new RemoteHosts(host);
@@ -56,13 +58,26 @@ export class RemoteServices {
     this.started = true;
     this.watcher.start();
     this.observer.start();
+    let observed = false;
+    const prune = (state: Awaited<ReturnType<BotsHost["settings"]["read"]>>) => {
+      if (this.started && state.status === "ready") {
+        void this.prune(state.values.bots).catch((error) => console.error("paseo-bots: couldn't prune project links", error));
+      }
+    };
+    this.unsubscribe = this.host.settings.subscribe((state) => { observed = true; prune(state); });
+    void this.host.settings.read().then((state) => { if (!observed) prune(state); })
+      .catch((error) => console.error("paseo-bots: couldn't load bots for project links", error));
     // The first pass waits for a Paseo API (fallback or borrowed).
-    const first = setTimeout(() => void this.prune().catch(() => 0).then(() => this.watcher.resume()).then(() => this.observer.tick()), 5_000);
-    first.unref?.();
+    this.first = setTimeout(() => void this.watcher.resume().then(() => this.observer.tick())
+      .catch((error) => console.error("paseo-bots: couldn't resume remote dispatches", error)), 5_000);
+    this.first.unref?.();
   }
 
   async stop(): Promise<void> {
     this.started = false;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    clearTimeout(this.first);
     this.observer.stop();
     await this.watcher.stop();
     for (const timer of this.memoryTimers.values()) clearTimeout(timer);
@@ -72,7 +87,9 @@ export class RemoteServices {
 
   /** Adds activity, writes the daily log lines, and schedules the memory files to be rebuilt. */
   async record(entries: Omit<Activity, "id">[]): Promise<void> {
-    const added = await this.activity.add(entries);
+    const added = await this.activity.add(entries.map((entry) => ({
+      ...entry, title: redactSecrets(entry.title), summary: foldText(redactSecrets(entry.summary), 800),
+    })));
     await logActivity(added);
     for (const botId of new Set(added.map((entry) => entry.botId))) this.touch(botId);
   }
@@ -93,7 +110,7 @@ export class RemoteServices {
     const bot = await this.host.bot(botId);
     if (!bot || !isBotLocal(bot)) return false;
     const links = await this.links.forBot(botId);
-    if (links.length === 0 && !bot.fleetAdmin) return false;
+    if (links.length === 0) return cleanProjectsTopic(botId);
     const activity = await this.activity.forBot(botId, 200);
     return writeProjectsTopic(botId, projectsTopic({ botName: bot.name, links, activity }));
   }
@@ -107,21 +124,23 @@ export class RemoteServices {
     return projectsPrompt({ links, dispatches, activity, fleetAdmin: bot.fleetAdmin === true });
   }
 
-  /** Removes links left behind by deleted bots. Never runs on an empty bot list (settings not readable yet). */
-  async prune(): Promise<number> {
-    const bots = await this.host.bots().catch(() => []);
-    if (bots.length === 0) return 0;
-    return this.links.pruneBots(new Set(bots.map((bot) => bot.id)));
+  /** Only a successfully parsed settings snapshot can establish deletion, including the last bot. */
+  private async prune(bots: readonly Bot[]): Promise<void> {
+    const live = new Set(bots.map((bot) => bot.id));
+    const stale = await this.links.pruneBots(live);
+    if (!stale.length) return;
+    await this.activity.change((state) => {
+      for (const id of stale) delete state.seen[id];
+    });
   }
 
   async discover(input: { query?: string; hosts?: string[] }): Promise<DiscoveryResult> {
-    await this.prune().catch(() => 0);
     const bots = await this.host.bots();
     return discoverProjects(this.hosts, { ...input, links: await this.links.all(), botNames: new Map(bots.map((bot) => [bot.id, bot.name])) });
   }
 
   /** Links project copies (refs "serverId:projectId") to a bot after checking them on their hosts. */
-  async link(bot: Bot, requests: LinkRequest[]): Promise<{ linked: ProjectLink[]; created: number; errors: string[] }> {
+  async link(bot: Bot, requests: LinkRequest[], options: { canGrant?: boolean } = {}): Promise<{ linked: ProjectLink[]; created: number; errors: string[] }> {
     const linked: ProjectLink[] = [];
     const errors: string[] = [];
     let created = 0;
@@ -129,10 +148,9 @@ export class RemoteServices {
     for (const request of requests) {
       const ref = parseCandidateRef(request.ref);
       if (!ref) { errors.push(`${request.ref}: not a project reference (use the "ref" from discover_projects).`); continue; }
-      const entry = entries.find((candidate) => candidate.serverId === ref.serverId || candidate.label.toLowerCase() === ref.serverId.toLowerCase());
-      if (!entry) { errors.push(`${request.ref}: host ${ref.serverId} isn't registered here.`); continue; }
-      if (entry.status !== "online") { errors.push(`${request.ref}: host ${entry.label} is ${entry.status}.`); continue; }
       try {
+        const entry = resolveHost(entries, ref.serverId);
+        if (entry.status !== "online") { errors.push(`${request.ref}: host ${entry.label} is ${entry.status}.`); continue; }
         const data = await this.hosts.use(entry.serverId, (api) => readHostProjects(api, entry.self), { checkOnline: false });
         const candidate = candidatesOf(entry, data, [], new Map(), "").find((item) => item.projectId === ref.projectId);
         if (!candidate) { errors.push(`${request.ref}: no such project on ${entry.label}.`); continue; }
@@ -160,16 +178,19 @@ export class RemoteServices {
           status: "ok",
           statusReason: null,
           verifiedAt: now,
-          workspaces: existing?.workspaces.length ? existing.workspaces : candidate.workspaces.map((workspace) => ({ ...workspace, notes: "", firstSeenAt: now, lastSeenAt: now, archived: false })),
-        }, now);
+          workspaces: existing?.workspaces.length ? existing.workspaces : candidate.workspaces.slice(0, 100).map((workspace) => ({ ...workspace, notes: "", firstSeenAt: now, lastSeenAt: now, archived: false })),
+        }, now, options.canGrant);
+        linked.push(result.link);
         if (result.created) {
           created++;
-          await this.observer.baseline(result.link, entry.self).catch(() => undefined);
-          await this.record([{ botId: bot.id, linkId: result.link.id, serverId: entry.serverId, hostLabel: entry.label, projectName: result.link.projectName, env: result.link.env, kind: "linked", workspaceId: null, workspaceName: null, agentId: null, source: "bot", title: `linked ${linkLabel(result.link)} on host ${entry.label}`, summary: result.link.rootPath ?? "", at: now }]);
+          await this.observer.baseline(result.link, entry.self).catch((error) => {
+            errors.push(`${request.ref}: linked, but couldn't establish the activity baseline. Will retry on the next scan. ${redactSecrets(String(error))}`);
+          });
+          await this.record([{ botId: bot.id, linkId: result.link.id, serverId: entry.serverId, hostLabel: entry.label, projectName: result.link.projectName, env: result.link.env, kind: "linked", workspaceId: null, workspaceName: null, agentId: null, source: "bot", title: `linked ${linkLabel(result.link)} on host ${entry.label}`, summary: result.link.rootPath ?? "", at: now }])
+            .catch((error) => errors.push(`${request.ref}: linked, but the activity log could not be saved. ${redactSecrets(String(error))}`));
         }
-        linked.push(result.link);
       } catch (error) {
-        errors.push(`${request.ref}: ${error instanceof Error ? error.message : String(error)}`);
+        errors.push(`${request.ref}: ${redactSecrets(error instanceof Error ? error.message : String(error))}`);
       }
     }
     if (linked.length) this.touch(bot.id);
@@ -182,6 +203,9 @@ export class RemoteServices {
     const active = (await this.dispatches.all()).filter((row) => row.linkId === linkId && isActiveDispatch(row.state)).length;
     if (active && !force) throw new RemoteError("ACTIVE_AGENTS", `${active} agent(s) are still active in ${linkLabel(link)}. Stop them first, or unlink with force.`);
     await this.links.remove(linkId);
+    if (!(await this.links.forBot(bot.id)).length) {
+      await cleanProjectsTopic(bot.id).catch((error) => console.error("paseo-bots: couldn't clean project memory", error));
+    }
     await this.activity.change((state) => { delete state.seen[linkId]; });
     await this.record([{ botId: bot.id, linkId: null, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, kind: "unlinked", workspaceId: null, workspaceName: null, agentId: null, source: "bot", title: `unlinked ${linkLabel(link)}`, summary: "", at: new Date().toISOString() }]);
     return link;

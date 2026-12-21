@@ -236,6 +236,7 @@ function MemorySheet({ colors, botId, name, onChanged, onClose }: { colors: Colo
   const [saved, setSaved] = useState("");
   const [saving, setSaving] = useState(false);
   const [revision, setRevision] = useState<string | null>(null);
+  const [readOnly, setReadOnly] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const operationLock = useRef(false);
@@ -247,8 +248,9 @@ function MemorySheet({ colors, botId, name, onChanged, onClose }: { colors: Colo
     let cancelled = false;
     setLoadError(null);
     void read({ botId, name })
-      .then(({ text: loaded, revision }) => {
+      .then(({ text: loaded, revision, readOnly }) => {
         if (cancelled) return;
+        setReadOnly(readOnly === true);
         setText(loaded);
         setSaved(loaded);
         setRevision(revision);
@@ -304,12 +306,18 @@ function MemorySheet({ colors, botId, name, onChanged, onClose }: { colors: Colo
             </View>
           </SettingsCard>
         ) : (
-          <FormTextArea colors={colors} monospace accessibilityLabel={translate(locale, "{{label}} contents", { label })} value={text} onChangeText={setText} minHeight={320} placeholder={tr("- Prefers short replies\n- Works Mon-Fri, CET")} />
+          <FormTextArea colors={colors} monospace editable={!readOnly} accessibilityLabel={translate(locale, "{{label}} contents", { label })} value={text} onChangeText={setText} minHeight={320} placeholder={tr("- Prefers short replies\n- Works Mon-Fri, CET")} />
         )}
-        <SheetActions leading={topic ? <Button colors={colors} variant="ghost" label={tr("Delete")} icon="Trash2" disabled={saving || text === null} onPress={() => void destroy()} /> : null}>
-          <Button colors={colors} variant="ghost" label={tr("Reset")} disabled={!dirty || saving} onPress={() => setText(saved)} />
-          <Button colors={colors} variant="default" label={saving ? tr("Saving...") : tr("Save")} disabled={!dirty || saving} onPress={() => void save()} />
-        </SheetActions>
+        {readOnly ? (
+          <SheetActions leading={<SectionMeta colors={colors} text={tr("Read-only")} />}>
+            <Button colors={colors} variant="ghost" label={tr("Close")} onPress={onClose} />
+          </SheetActions>
+        ) : (
+          <SheetActions leading={topic ? <Button colors={colors} variant="ghost" label={tr("Delete")} icon="Trash2" disabled={saving || text === null} onPress={() => void destroy()} /> : null}>
+            <Button colors={colors} variant="ghost" label={tr("Reset")} disabled={!dirty || saving} onPress={() => setText(saved)} />
+            <Button colors={colors} variant="default" label={saving ? tr("Saving...") : tr("Save")} disabled={!dirty || saving} onPress={() => void save()} />
+          </SheetActions>
+        )}
       </Modal.Content>
     </Modal>
   );
