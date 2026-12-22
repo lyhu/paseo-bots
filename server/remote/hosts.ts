@@ -90,8 +90,10 @@ export class RemoteHosts {
     this.self = { serverId: directory.self.serverId, label: directory.self.label || "this host" };
     const entries: HostEntry[] = [{ serverId: directory.self.serverId, label: this.self.label, self: true, status: "online", error: null }];
     for (const entry of directory.hosts) {
-      if (!entry.serverId || entry.serverId === directory.self.serverId) continue;
-      entries.push({ serverId: entry.serverId, label: entry.label || entry.targetDescription || entry.serverId, self: false, status: entry.enabled ? entry.status : "disabled", error: entry.error?.message ?? null });
+      if (entry.serverId === directory.self.serverId) continue;
+      // Before the first handshake only the registration id is available for offline diagnostics.
+      const serverId = entry.serverId ?? entry.registrationId;
+      entries.push({ serverId, label: entry.label || entry.targetDescription || serverId, self: false, status: entry.enabled ? entry.status : "disabled", error: entry.error?.message ?? null });
     }
     return entries;
   }

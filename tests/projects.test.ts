@@ -33,6 +33,7 @@ interface FakeAgent {
 }
 
 class FakeHost {
+  everConnected = true;
   projects: { projectId: string; projectKey: string | null; projectDisplayName: string; projectRootPath: string }[] = [];
   workspaces: { id: string; projectId: string | null; name: string; title: string | null; workspaceDirectory: string; branch: string | null; archivedAt?: string | null }[] = [];
   agents = new Map<string, FakeAgent>();
@@ -104,7 +105,7 @@ class FakeHost {
     const host = this;
     const api = {
       hosts: {
-        list: async () => ({ self: { serverId: host.serverId, label: host.label }, hosts: (world?.others ?? []).map((other) => ({ registrationId: other.serverId, serverId: other.serverId, label: other.label, status: other.online ? "online" : "offline", enabled: true, error: null, targetDescription: other.label })) }),
+        list: async () => ({ self: { serverId: host.serverId, label: host.label }, hosts: (world?.others ?? []).map((other) => ({ registrationId: other.serverId, serverId: other.online || other.everConnected ? other.serverId : null, label: other.label, status: other.online ? "online" : "offline", enabled: true, error: null, targetDescription: other.label })) }),
         client: async (serverId: string) => {
           const other = world?.others.find((entry) => entry.serverId === serverId);
           if (!other) throw new Error("host not found");
@@ -465,6 +466,15 @@ describe("project discovery", () => {
 // ---------------------------------------------------------------- services against fake hosts
 
 describe("project links and remote dispatch", () => {
+  it("reports an offline registration before its first handshake without losing online copies", async () => {
+    const { services, prod } = setup();
+    prod.online = false;
+    prod.everConnected = false;
+    const found = await services.discover({ query: "shop" });
+    expect(found.hosts).toContainEqual(expect.objectContaining({ hostLabel: "prod-1", status: "offline" }));
+    expect(found.candidates.map((copy) => copy.hostLabel)).toEqual(["dev-box"]);
+  });
+
   it("finds a project's copies on every host and links them with env guesses", async () => {
     const { services } = setup();
     const found = await services.discover({ query: "shop" });
