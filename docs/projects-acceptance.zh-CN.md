@@ -1,8 +1,8 @@
 # 跨机项目负责人 Bot 验收汇总
 
-审查范围为 `f603ce4..main` 加本地工作树，包含未跟踪文档。基线为 `9802e9a`。代码尚未提交，不要仅对比两个提交。逐阶段记录见[交接文档第 6 至 10 节](projects-qa-handoff.zh-CN.md)，反例和实施任务见[修订计划](superpowers/plans/2026-12-21-projects-qa-r3.md)。
+审查范围为 `f603ce4..main`（最新代码提交 `87aed14`，含此前未提交的第三轮修订及最终 QA 修订，均已合入本地 `main`，未推送）。基线为 `9802e9a`。逐阶段记录见[交接文档第 6 至 10 节](projects-qa-handoff.zh-CN.md)，反例和实施任务见[修订计划](superpowers/plans/2026-12-21-projects-qa-r3.md)。
 
-**结论**　Mac 和 Docker Linux 限定试用通过。面向物理异机的生产推广有条件通过。以相同依赖分别在 `git archive 9802e9a` 的独立目录和最终工作树运行类型检查和全量 Vitest，均通过。基线 95 个文件 1013 例，修订后 95 个文件 1059 例，净增 46 例。三套离线核验和 `git diff --check` 通过。
+**结论**　代码与已核验环境（Mac 控制端 + 本机三节点、完整 Web 宿主、Docker Linux 容器）通过；自动化 95 个文件 1066 例全部通过（较基线 1013 例净增 53 例），阻断/重要/一般级代码缺陷均已清零。面向独立物理异机与真实 Kubernetes 集群的生产推广仍需补测物理网络分区、节点重启与真实集群上下文。
 
 ## 已完成的工作
 
@@ -73,12 +73,27 @@
 
 独立 AI 最终结论为已复验问题全部关闭，限定已核验环境通过。它没有操作 daemon，最后的 Docker-06 由主验方执行。它另行抽查了 Docker-04 至 06 的原始证据、产品差异摘要和核验脚本，确认 04 重复回报、05 仅同步返回一次、06 断开转发 32.059 秒后恢复且仅一次完成回报。分阶段实测不能当作所有场景在同一最终构建上从头重跑。
 
+## 第四轮最终 QA 修订（提交 `87aed14`）
+
+独立只读验收对第三轮工作树复核后（当时给出“有条件通过”），在本地 `main` 提交 `87aed14` 中一次性关闭了全部 2 项重要、3 项一般和 1 项输入校验建议，并补齐 7 项回归测试：
+
+| 级别 | 修复内容与代码位置 | 回归测试入口（`tests/projects.test.ts`） |
+|---|---|---|
+| 重要-1 | `agents.create` 返回 `key_conflict` 时立即将刚预占且无 `agentId` 的 `pending` 记录置为 `failed` 释放并发槽位（`server/remote/dispatch.ts:242–246`） | 第 1525 行 `releases the pending concurrency slot when create fails with key_conflict` |
+| 重要-2 | `waitForTurn` 与 `checkDispatch` 将 `outcome_unknown` 及常见连接断连（`ECONNRESET`/`socket hang up` 等）视为暂态续跟踪，并用 `finalStatus !== "error"` 保留远端 Agent 真实失败；`startDispatch` 已确认创建后的同步等待异常兜底返回原 `row` 不丢失 `dispatchId`（`server/remote/hosts.ts:45`、`server/remote/watcher.ts:42–43`、`server/remote/dispatch.ts:263–265,399`） | 第 1538 行 `treats returned wait timeouts as transient while still failing on a real agent error`、第 1564 行 `keeps the dispatchId receipt and background tracking when inline wait throws DAEMON_REQUEST_TIMEOUT` |
+| 一般-1 | `wake` 期间 `done -> error` 在 `lastUserMessageAt` 未刷新前即可立即解除等待并报错（`server/remote/watcher.ts:170–171`） | 第 1598 行 `reports a new error during a confirmed wake from done even before lastUserMessageAt changes` |
+| 一般-2 | 抽取 `capWorkspaces()` 使 `create_workspace` 与 `observer` 共用“未归档 > 已归档有笔记 > 已归档无笔记”的 100 条截断策略，并按 ID 查找复用笔记（`server/remote/observer.ts:254–261`、`server/tools/projects.ts:411–414,434`） | 第 1617 行 `drops archived workspaces without notes before live ones when create_workspace hits the 100-workspace cap` |
+| 一般-3 | `create_project` 未传 `clone_url` 时仅继承 `state === "done"` 的历史 setup `remoteHash`，不再因历史失败记录阻塞手动准备后的目录关联（`server/tools/projects.ts:530–531`） | 第 1634 行 `does not block linking a manually created folder after a failed bootstrap when clone_url is omitted` |
+| 建议-1 | `create_project` 校验拒绝 `path` 和 `clone_url` 中的控制字符与换行符（`server/tools/projects.ts:490–494`） | 第 1645 行 `rejects control characters and newlines in create_project path and clone_url` |
+
+本轮复跑 `git diff --check`、`npm run typecheck`、`npm test`（95 个文件 **1066 个用例**）全部通过。代码与本文档已本地提交至 `main`（`docs/superpowers/` 按计划隔离保留未提交，未 `git push`）。
+
 ## 范围、待办与上线判断
 
 - 本地试用通过。Mac 的 Bots 负责人使用支持 MCP 的 Codex，Linux 执行端使用 Antigravity。Docker-04 至 06 仅传合并名称，Paseo 返回的模型为 `gemini-helium`、档位为 `low`。这能验证 Paseo 端的配置，未检查模型服务内部路由。控制端若改用不能调用 Bots MCP 的 provider，负责人流程不可用。
 - 生产推广有条件通过。若要复验物理异机，请提供一个独立于本机的测试节点、已配对且可由隔离控制端访问的 Paseo、可用的模型和审批入口、可写的非生产仓库副本，以及可中断测试连接或重启该测试节点的时间窗。无需在聊天里提供密钥。验证长任务、网络分区、重启、原对话投递和权限边界。若验证分离的开发、测试、生产三副本，可用控制端加两台远端测试机。
 - 首次账号登录、原生客户端、真实集群、长期压力及跨版本升级尚未覆盖。真实集群需要另给只读测试上下文。同步巡检可能合并短轮次或漏掉巡检前已归档的 Agent。多个控制端进程同时建同一分支尚无跨进程保证。已确认排队但远端一直没有推进的任务会持续占用并发名额，需查看队列或停止。
-- 用户仓库未提交、未推送，未部署到日常服务。单独的测试仓库有用于建立分支的初始提交。保留容器测试项目 `/tmp/e2e-docker-gjyqeu`、工作树 `/root/.paseo/worktrees/00w5vq4r/qa-gjyqeu` 和对应 Agent，供复核后清理。日志、独立 home 和浏览器截图保存在本地证据目录。
+- 产品代码与验收文档已本地提交至 `main`（未推送、未部署到日常服务），过程性计划 `docs/superpowers/` 未入库。单独的测试仓库有用于建立分支的初始提交。保留容器测试项目 `/tmp/e2e-docker-gjyqeu`、工作树 `/root/.paseo/worktrees/00w5vq4r/qa-gjyqeu` 和对应 Agent，供复核后清理。日志、独立 home 和浏览器截图保存在本地证据目录。
 
 ## 复核方式
 
@@ -94,4 +109,29 @@ python3 e2e-docker-GjyqeU/verify.py
 
 ## 后续验收提示词
 
-> 你是独立 QA。请只读审查 /Users/lyhu/project/paseo-bots 的 f603ce4..main 加未提交工作树及新增文件。以 docs/adr/0001-project-links-and-remote-dispatch.md 末尾八条需求为准。参考 docs/projects-guide.zh-CN.md 和 docs/projects-qa-handoff.zh-CN.md 第 6–10 节。按交接第 3 节复跑 npm run typecheck、npm test 和 docs/projects-acceptance.zh-CN.md 列出的三个离线核验脚本，抽查时间线、实际模型与档位、审批 ID、工作区、退出码和断线后报告数量。主动构造权限、并发、重试和记忆反例，区分模拟、同机、容器和物理异机证据。不要改代码或配置、操作 daemon、覆盖日志、提交或推送。逐条报告实现、证据与缺口。按阻断、重要、一般、建议列出文件行号、复现、预期与实际、修复建议，最后独立给出验收结论。
+> 你是独立高级 QA。请对 /Users/lyhu/project/paseo-bots 的跨机项目负责人 Bot 功能进行最终只读验收。
+>
+> 审查范围：f603ce4..main（最新代码提交 87aed14 及后续文档提交，注意未提交/未跟踪目录如有需一并检查）。
+>
+> 先阅读：
+> 1. docs/adr/0001-project-links-and-remote-dispatch.md 末尾的原始八条需求
+> 2. docs/projects-guide.zh-CN.md
+> 3. docs/projects-qa-handoff.zh-CN.md 第 6–10 节
+> 4. docs/projects-acceptance.zh-CN.md（重点关注“第四轮最终 QA 修订（提交 87aed14）”）
+>
+> 验收任务：
+> 1. 逐条独立核对原始八条需求的实现、证据与缺口，区分模拟测试、真实模型、完整浏览器、容器和物理异机证据。
+> 2. 重点复核提交 87aed14 的 6 项修复是否彻底有效、有无新反例：
+>    - key_conflict 时是否立即释放 pending 并发槽位（server/remote/dispatch.ts:242–246）；
+>    - waitForTurn / checkDispatch 是否正确将 outcome_unknown 及常见断连视为暂态续跟踪、用 finalStatus !== "error" 保留真实失败，且 startDispatch 同步等待异常不丢失 dispatchId 回执（server/remote/hosts.ts:45、server/remote/watcher.ts:42–43、server/remote/dispatch.ts:263–265,399）；
+>    - wake 期间 done -> error 在 lastUserMessageAt 未刷新前是否立即解除等待并报错（server/remote/watcher.ts:170–171）；
+>    - capWorkspaces() 在 create_workspace 与 observer 中是否一致且不误删未归档工作区/误判复用笔记（server/remote/observer.ts:254–261、server/tools/projects.ts:411–414,434）；
+>    - create_project 未传 clone_url 时是否仅继承已完成 setup 的 remoteHash（server/tools/projects.ts:530–531）；
+>    - create_project 是否拒绝 path/clone_url 中的控制字符与换行符（server/tools/projects.ts:490–494）。
+> 3. 核查 tests/projects.test.ts:1525–1650 的 7 项新增回归测试是否真实有效。
+> 4. 运行 git diff --check、npm run typecheck 和 npm test（按交接第 3 节设置 NAPI_RS_NATIVE_LIBRARY_PATH，预期 95 个文件 1066 例通过）。
+> 5. 只读运行三套离线 verify.py（e2e-v3、e2e-v3/host-ui、e2e-docker-GjyqeU），抽查 Docker-04/05/06 原始时间线与截图，确认实际模型、退出码、派发 ID、断线恢复及最终报告数量吻合。
+>
+> 边界：严格只读，不修改代码、配置或历史日志，不操作任何 daemon，不提交、不推送。
+>
+> 中文输出：按阻断、重要、一般、建议分级（若某级为 0 也请明确写出），每项列出文件行号、复现步骤、预期与实际、影响及修复建议；逐条对照原始八项需求，最后给出通过、有条件通过或不通过的独立结论。
