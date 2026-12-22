@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, View, type LayoutRectangle } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View, type LayoutRectangle } from "react-native";
 import { nativeTokens, useHover } from "../native";
 import { useT } from "../i18n";
 import { ui } from "../typography";
@@ -18,6 +18,7 @@ export type MenuEntry =
   | {
       kind?: "item";
       label: string;
+      wrapLabel?: boolean;
       icon?: string;
       /** Replaces the icon, e.g. a team's logo. */
       leading?: ReactNode;
@@ -129,7 +130,7 @@ function Popover({ colors, spec, origin, onClose }: { colors: Colors; spec: Menu
   const tr = useT();
   const tokens = nativeTokens(colors);
   const [height, setHeight] = useState(0);
-  const width = spec.width ?? 220;
+  const width = Math.min(spec.width ?? 220, Math.max(0, origin.width - 16));
   const anchor = { ...spec.anchor, x: spec.anchor.x - origin.x, y: spec.anchor.y - origin.y };
   const rawLeft = spec.align === "end" ? anchor.x + anchor.width - width : anchor.x;
   const left = Math.max(8, Math.min(rawLeft, origin.width - width - 8));
@@ -146,6 +147,7 @@ function Popover({ colors, spec, origin, onClose }: { colors: Colors; spec: Menu
           top,
           left,
           width,
+          maxHeight: Math.max(0, origin.height - 16),
           opacity: height ? 1 : 0,
           paddingVertical: 4,
           backgroundColor: colors.surface1,
@@ -159,7 +161,9 @@ function Popover({ colors, spec, origin, onClose }: { colors: Colors; spec: Menu
           elevation: 8,
         }}
       >
-        <Entries colors={colors} entries={spec.entries} compact={false} onClose={onClose} />
+        <ScrollView keyboardShouldPersistTaps="handled">
+          <Entries colors={colors} entries={spec.entries} compact={false} onClose={onClose} />
+        </ScrollView>
       </View>
     </View>
   );
@@ -222,10 +226,10 @@ function MenuRow({ colors, entry, compact, onClose }: { colors: Colors; entry: E
           {pending ? <ActivityIndicator size="small" color={colors.foregroundMuted} /> : (entry.leading ?? <Icon name={entry.icon!} size={14} color={entry.destructive ? colors.statusDanger : colors.foregroundMuted} />)}
         </View>
       ) : null}
-      <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: ui(14), lineHeight: 18, color: tint }}>
+      <Text numberOfLines={entry.wrapLabel ? undefined : 1} style={{ minWidth: 0, flexShrink: 1, fontSize: ui(14), lineHeight: 18, color: tint }}>
         {pending && entry.pendingLabel ? entry.pendingLabel : entry.label}
       </Text>
-      {entry.trailing ? <Text style={{ marginLeft: "auto", fontSize: ui(12), color: colors.foregroundMuted }}>{entry.trailing}</Text> : null}
+      {entry.trailing ? <Text numberOfLines={1} style={{ flexShrink: 0, marginLeft: "auto", fontSize: ui(12), color: colors.foregroundMuted }}>{entry.trailing}</Text> : null}
       {entry.selected ? (
         <View style={{ marginLeft: "auto", width: 16, alignItems: "center", justifyContent: "center" }}>
           <Icon name="Check" size={16} color={colors.foregroundMuted} />
