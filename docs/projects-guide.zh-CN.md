@@ -2,7 +2,7 @@
 
 一个 Bot 可以同时负责同一项目在开发、测试、生产节点上的副本。你在控制端与它对话，它通过 Paseo 连接目标节点，在指定工作区启动 Agent，并把结果带回发起对话。
 
-下文以当前仓库版本和三个测试节点为例。请把示例主机、目录、分支和命令换成自己的值。首次验证请用隔离环境，示例中的 prod-node 也是测试机。设计见 [ADR 0001](adr/0001-project-links-and-remote-dispatch.md)。
+下文以当前仓库版本和三个测试节点为例。请把示例主机、目录、分支和命令换成自己的值。首次验证请用隔离环境，示例中的 prod-node 也是测试机。配套文档：[产品需求文档（PRD）](product/prd.md) · [关键决策 ADR 0001](adr/0001-project-links-and-remote-dispatch.md) · [验收结果与修订记录](projects-acceptance.zh-CN.md)。
 
 ## 0. 先认识几个角色
 

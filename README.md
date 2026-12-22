@@ -149,7 +149,7 @@ Use the local checkout instructions above to try this branch. Connect other Pase
 
 The lead starts agents with `delegate_task` and receives their reports in the original chat. It uses link notes and recent activity in new chats. You can inspect the generated summary in `memory/projects.md` or `memory/projects.generated.md`. A periodic scan picks up direct work in visible workspaces. **Fleet Ops** can answer `ask_bot` requests from memory or collect fresh results on linked hosts.
 
-See the [step-by-step guide in Chinese](docs/projects-guide.zh-CN.md) and [ADR 0001](docs/adr/0001-project-links-and-remote-dispatch.md).
+See the [PRD](docs/product/prd.md), [step-by-step guide in Chinese](docs/projects-guide.zh-CN.md), [ADR 0001](docs/adr/0001-project-links-and-remote-dispatch.md), and [acceptance checklist & changelog](docs/projects-acceptance.zh-CN.md).
 
 ### Skills & Tools
 
