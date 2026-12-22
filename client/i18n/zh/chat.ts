@@ -246,6 +246,7 @@ export const chat: Record<string, string> = {
   "Dismissed setup changes": "已忽略设置更改",
   "Apply {{count}}? A bot's earlier settings stay under History in its settings.": "应用{{count}}？Bot 先前的设置会保留在其设置的“历史”中。",
   "Apply changes": "应用更改",
+  "Instructions for {{name}}": "{{name}} 的指令",
 
   // 问题表单
   "Submit": "提交",
