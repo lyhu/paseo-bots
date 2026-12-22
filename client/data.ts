@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { BOT_LABEL } from "../shared/bot";
 import { paseoToolsState, type PaseoToolsConfig } from "../shared/paseo-tools";
+import { providerEntries } from "../shared/providers";
 import { listBotChats, type BotChat } from "./chat-directory";
 import { observeChatActivity } from "./chat-activity";
 import { botIdOfAgent, startChatSubscription } from "./chat-subscription";
@@ -66,7 +67,7 @@ export function useProviders(host: BotHost) {
     staleTime: 60_000,
     queryFn: async () => {
       const snapshot = await host.api!.providers.snapshot();
-      return snapshot.entries.filter((entry) => entry.enabled);
+      return providerEntries(snapshot).filter((entry) => entry.enabled);
     },
   });
 }

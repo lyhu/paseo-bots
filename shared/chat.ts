@@ -1,5 +1,6 @@
 import type { WireAttachment } from "./attachments";
 import { BOT_LABEL, buildAgentConfig, defaultModelId, type Bot, type Library, type PluginServers } from "./bot";
+import { providerEntries, type ProviderSnapshotLike } from "./providers";
 
 /** Label on chats started by a routine, carrying the routine id. */
 export const ROUTINE_LABEL = "paseo-bots.routine";
@@ -52,7 +53,7 @@ interface WorkspaceHandle {
   };
 }
 
-type ProviderSnapshot = { entries: { provider: string; models?: { id: string; isDefault?: boolean; isSelectable?: boolean }[] }[] };
+type ProviderSnapshot = ProviderSnapshotLike<{ provider: string; models?: { id: string; isDefault?: boolean; isSelectable?: boolean }[] }>;
 
 export interface ChatApi {
   readonly projects: { list(): Promise<{ projects: ChatWorkspace[] }> };
@@ -158,7 +159,7 @@ export async function startBotChat(api: ChatApi, input: StartChatInput): Promise
 }
 
 async function resolveDefaultModel(api: ChatApi, provider: string): Promise<string> {
-  const pick = (snapshot: ProviderSnapshot) => defaultModelId(snapshot.entries.find((candidate) => candidate.provider === provider)?.models ?? []);
+  const pick = (snapshot: ProviderSnapshot) => defaultModelId(providerEntries(snapshot).find((candidate) => candidate.provider === provider)?.models ?? []);
   let model = pick(await api.providers.snapshot());
   // Right after the daemon starts, discovery may not have listed the provider's models yet.
   if (!model && api.providers.waitForReady) model = pick(await api.providers.waitForReady({ timeoutMs: 15_000 }).catch(() => ({ entries: [] })));

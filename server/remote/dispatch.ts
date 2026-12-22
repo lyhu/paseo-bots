@@ -2,6 +2,7 @@ import type { Bot } from "../../shared/bot";
 import { defaultModelId } from "../../shared/bot";
 import { foldText, redactSecrets } from "../../shared/activity";
 import { DISPATCHED_BY_LABEL, DISPATCH_LABEL, DISPATCH_METADATA, LINK_LABEL, ORIGIN_LABEL, PURPOSE_LABEL, isActiveDispatch, linkLabel, type Dispatch, type ProjectLink } from "../../shared/projects";
+import { providerEntries } from "../../shared/providers";
 import { newUuid } from "../../shared/uuid";
 import type { PaseoApi } from "../paseo";
 import { byIdOrName, visibleWorkspaces, workspaceName } from "./discovery";
@@ -71,8 +72,8 @@ export async function resolveProvider(api: PaseoApi, wanted: { provider?: string
     entry.enabled !== false && defaultModelId(entry.models ?? []) !== null;
   let snapshot = await api.providers.snapshot();
   // Right after a daemon starts, provider discovery may still be running.
-  if (!snapshot.entries.some(selectable)) snapshot = await api.providers.waitForReady({ timeoutMs: 15_000 }).catch(() => snapshot);
-  const usable = snapshot.entries.filter(selectable);
+  if (!providerEntries(snapshot).some(selectable)) snapshot = await api.providers.waitForReady({ timeoutMs: 15_000 }).catch(() => snapshot);
+  const usable = providerEntries(snapshot).filter(selectable);
   const available = usable.map((entry) => entry.provider).join(", ") || "none";
   // A provider pinned on the link is a decision for that copy (say, prod), like an explicit one: never swapped silently.
   const pinned = wanted.provider || link?.defaults.provider || null;

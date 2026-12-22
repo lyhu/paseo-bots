@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { applyChanges, botDetails, ChangesSchema, providerInfo, readyProvider, resolveChanges, setupOverview, type AppAccountInfo, type ApplyContext } from "../../shared/changes";
 import { proposalReply } from "../../shared/proposals";
+import { providerEntries } from "../../shared/providers";
 import { accounts, status } from "../composio";
 import type { BotsHost } from "../host";
 import { createProposal } from "../proposals";
@@ -18,7 +19,8 @@ async function hostContext(host: BotsHost): Promise<ApplyContext> {
     const list = await accounts().catch(() => null);
     apps = list ? list.accounts.map((account) => ({ id: account.id, slug: account.slug, names: [account.alias, account.wordId, account.name].filter((name): name is string => !!name) })) : null;
   }
-  return { now: new Date().toISOString(), provider: snapshot ? readyProvider(snapshot.entries) : "", providers: snapshot ? providerInfo(snapshot.entries) : null, accounts: apps };
+  const entries = snapshot ? providerEntries(snapshot) : [];
+  return { now: new Date().toISOString(), provider: snapshot ? readyProvider(entries) : "", providers: snapshot ? providerInfo(entries) : null, accounts: apps };
 }
 
 async function readValues(host: BotsHost) {
