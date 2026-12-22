@@ -42,7 +42,7 @@ export function classifyRemoteError(error: unknown): RemoteErrorKind {
   const answered = (error as { name?: unknown } | null)?.name === "DaemonRpcError";
   if (!answered && /timed? ?out|timeout/i.test(text)) return "outcome_unknown";
   if (/daemon client closed/i.test(text)) return "local_disconnected";
-  if (/transport not connected/i.test(text)) return "transport";
+  if (/transport not connected|econnreset|econnrefused|epipe|socket hang up|connection reset|connection closed/i.test(text)) return "transport";
   if (/\bhost\b.*\b(disconnected|offline|not online|unreachable)\b|paseo host is disconnected|no route to host|host .* not found/i.test(text)) return "host_offline";
   if (/not found|no such|unknown agent/i.test(text)) return "not_found";
   return "other";

@@ -251,7 +251,11 @@ export function mergeWorkspaces(known: readonly LinkWorkspace[], current: readon
     if (index >= 0) out[index] = { ...out[index]!, name: workspace.name, directory: workspace.directory, branch: workspace.branch, archived: false, lastSeenAt: now };
     else out.push({ ...workspace, notes: "", firstSeenAt: now, lastSeenAt: now, archived: false });
   }
-  // Archived ones without notes are forgotten first when the list is full.
-  const priority = (workspace: LinkWorkspace) => !workspace.archived ? 0 : workspace.notes ? 1 : 2;
-  return out.sort((a, b) => priority(a) - priority(b)).slice(0, 100);
+  return capWorkspaces(out);
+}
+
+/** Keeps at most 100 workspaces, dropping archived ones without notes first. */
+export function capWorkspaces(list: readonly LinkWorkspace[]): LinkWorkspace[] {
+  const priority = (workspace: LinkWorkspace) => (!workspace.archived ? 0 : workspace.notes ? 1 : 2);
+  return [...list].sort((a, b) => priority(a) - priority(b)).slice(0, 100);
 }
