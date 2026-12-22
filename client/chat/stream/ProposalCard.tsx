@@ -4,6 +4,7 @@ import { useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Text, View } from "react-native";
+import { redactSecrets } from "../../../shared/activity";
 import type { Bot } from "../../../shared/bot";
 import { changeWarnings, describeChange } from "../../../shared/changes";
 import type { Proposal, ProposalDecision } from "../../../shared/proposals";
@@ -187,7 +188,12 @@ function changesView(proposal: Extract<Proposal, { kind: "changes" }>, locale: s
     description: summary,
     text: changes.map((change) => `- ${describeChange(change)}`).join("\n"),
     warnings: changeWarnings(changes),
-    notes: [translate(locale, "Apply {{count}}? A bot's earlier settings stay under History in its settings.", { count })],
-    action: translate(locale, "Apply changes"),
+    notes: [
+      ...changes.flatMap((change) => change.type === "create_bot" && change.instructions?.trim()
+        ? [translate(locale, "Instructions for {{name}}", { name: change.name }) + "\n" + redactSecrets(change.instructions.trim())]
+        : []),
+      translate(locale, "Apply {{count}}? A bot's earlier settings stay under History in its settings.", { count }),
+    ],
+    action: changes.some((change) => change.type === "create_bot" || change.type === "update_bot") ? translate(locale, "Save") : translate(locale, "Apply changes"),
   };
 }
