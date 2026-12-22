@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, readdir, writeFile, rename, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { PaseoApi } from "./paseo";
@@ -8,6 +8,7 @@ import { foldText } from "../shared/activity";
 import { isBotActive, isBotLocal, type Bot, type Routine } from "../shared/bot";
 import { ROUTINE_LABEL } from "../shared/chat";
 import { inspectBotChat } from "./chat-inspection";
+import { DocumentStore, readJsonDocument, writeJsonDocument } from "./document-store";
 import { ROUTINE_RUN_CARD, RoutineRecordSchema, type RoutineRecord, type RoutineRun, type RoutineRunCard, type RoutineRunDelivery } from "../shared/rpc";
 import { decide, localTimeZone } from "../shared/routines";
 import { newUuid } from "../shared/uuid";
@@ -86,32 +87,35 @@ function upgrade(entry: RoutineRecord | LegacyState): RoutineRecord {
   return { lastRunAt: legacy.lastRunAt, runs: [run] };
 }
 
-async function readJson<T>(path: string, fallback: T): Promise<T> {
-  try {
-    return JSON.parse(await readFile(path, "utf8")) as T;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback;
-    throw new Error(`Could not read ${path}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
+const MAX_SCHEDULER_DOC_BYTES = 16 * 1024 * 1024;
 
-async function writeJson(path: string, value: unknown, mode = 0o600): Promise<void> {
-  await mkdir(pluginDataPath(), { recursive: true });
-  const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
-  try {
-    await writeFile(temporary, JSON.stringify(value, null, 2), { encoding: "utf8", mode, flag: "wx" });
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-}
-
-function readRecords(raw: Record<string, RoutineRecord | LegacyState>): Records {
+function readRecords(raw: unknown): Records {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Routine history must be an object.");
-  return Object.fromEntries(Object.entries(raw).map(([id, entry]) => {
+  return Object.fromEntries(Object.entries(raw as Record<string, RoutineRecord | LegacyState>).map(([id, entry]) => {
     if (!entry || typeof entry !== "object") throw new Error(`Invalid routine history for ${id}.`);
     return [id, RoutineRecordSchema.parse(upgrade(entry))];
   }));
+}
+
+function readHooks(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Webhook secrets must be an object.");
+  return raw as Record<string, string>;
+}
+
+interface WebhookIdempotency {
+  requestKeyHash: string;
+  digest: string;
+  source: string;
+}
+
+interface RunRequest {
+  bot: Bot;
+  routine: Routine;
+  trigger: Trigger;
+  due: Date;
+  event?: WebhookEvent;
+  manualRequestKeyHash?: string;
+  webhookIdempotency?: WebhookIdempotency;
 }
 
 export interface WebhookEvent {
@@ -152,8 +156,8 @@ export class RoutineScheduler {
   private activeTick: Promise<void> | null = null;
   private readonly starts = new Set<Promise<unknown>>();
   private readonly launching = new Set<string>();
-  private hooksQueue: Promise<unknown> = Promise.resolve();
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly recordStore: DocumentStore<Records>;
+  private readonly hooksStore: DocumentStore<Record<string, string>>;
   private readonly hookCalls = new Map<string, number[]>();
   private readonly cancellations = new Map<string, Promise<{ run: RoutineRun; sessionReopened: boolean }>>();
   private readonly projections = new Map<string, Promise<void>>();
@@ -163,6 +167,20 @@ export class RoutineScheduler {
     private readonly relay: Relay,
     options: { autoStart?: boolean } = {},
   ) {
+    this.recordStore = new DocumentStore(
+      async () => {
+        try {
+          return await readJsonDocument(recordsPath(), MAX_SCHEDULER_DOC_BYTES, () => ({}), readRecords);
+        } catch (error) {
+          throw new Error(`Could not read ${recordsPath()}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        }
+      },
+      (records) => writeJsonDocument(recordsPath(), records),
+    );
+    this.hooksStore = new DocumentStore(
+      () => readJsonDocument(hooksPath(), MAX_SCHEDULER_DOC_BYTES, () => ({}), readHooks),
+      (hooks) => writeJsonDocument(hooksPath(), hooks),
+    );
     this.detachRoutines = host.attachRoutines(this);
     this.detach = host.onAttach(() => {
       if (this.stopped || options.autoStart === false) return;
@@ -195,36 +213,26 @@ export class RoutineScheduler {
     await Promise.allSettled([...this.starts]);
     await Promise.allSettled([...this.cancellations.values()]);
     await Promise.allSettled([...this.projections.values()]);
-    await this.queue;
-    await this.hooksQueue;
+    await this.recordStore.readQueued(() => undefined).catch(() => {});
+    await this.hooksStore.readQueued(() => undefined).catch(() => {});
     this.hookCalls.clear();
   }
 
-  /** One change to routines.json at a time. */
+  /** One change to routines.json at a time, backed by DocumentStore. */
   private update<T>(change: (records: Records) => T | Promise<T>): Promise<T> {
-    const run = async () => {
-      const raw = await readJson<Record<string, RoutineRecord | LegacyState>>(recordsPath(), {});
-      const records = readRecords(raw);
-      const result = await change(records);
-      await writeJson(recordsPath(), records);
-      return result;
-    };
-    const next = this.queue.then(run);
-    this.queue = next.catch(() => {});
-    return next;
+    return this.recordStore.change(change);
   }
 
   async status() {
-    await this.queue;
-    const records = readRecords(await readJson<Record<string, RoutineRecord | LegacyState>>(recordsPath(), {}));
+    const records = await this.recordStore.readQueued((state) => state);
     return { scheduler: this.running, timeZone: localTimeZone(), error: this.host.bootstrapError, routines: records };
   }
 
   async runNow(botId: string, routineId: string, requestKey?: string): Promise<{ run: RoutineRun }> {
     if (requestKey !== undefined && (!requestKey.trim() || requestKey.length > 300)) throw new Error("Give this request a nonempty key of at most 300 characters.");
     const { bot, routine } = await this.find(botId, routineId);
-    const receipt = requestKey === undefined ? undefined : createHash("sha256").update(`${botId}\0${routineId}\0${requestKey}`).digest("hex");
-    return { run: (await this.run(bot, routine, "manual", new Date(), undefined, receipt)).run };
+    const manualRequestKeyHash = requestKey === undefined ? undefined : createHash("sha256").update(`${botId}\0${routineId}\0${requestKey}`).digest("hex");
+    return { run: (await this.run({ bot, routine, trigger: "manual", due: new Date(), manualRequestKeyHash })).run };
   }
 
   /** Stop only this routine's recorded run, keeping its chat and history available. */
@@ -291,17 +299,12 @@ export class RoutineScheduler {
   async webhookUrl(routineId: string, rotate = false): Promise<{ url: string }> {
     if (this.stopped) throw new Error("The routine scheduler has stopped.");
     if (!/^[a-z0-9-]+$/.test(routineId)) throw new Error("Invalid routine ID.");
-    const update = async () => {
-      const hooks = await readJson<Record<string, string>>(hooksPath(), {});
+    const secret = await this.hooksStore.change((hooks) => {
       if (!/^[a-f0-9]{48}$/.test(hooks[routineId] ?? "") || rotate) {
         hooks[routineId] = randomBytes(24).toString("hex");
-        await writeJson(hooksPath(), hooks);
       }
       return hooks[routineId]!;
-    };
-    const next = this.hooksQueue.then(update);
-    this.hooksQueue = next.catch(() => {});
-    const secret = await next;
+    });
     const port = await this.relay.start();
     return { url: `http://127.0.0.1:${port}/hooks/${routineId}/${secret}` };
   }
@@ -349,7 +352,7 @@ export class RoutineScheduler {
   private async captureFinish(event: PendingFinish): Promise<void> {
     const id = createHash("sha256").update(`${event.routineId}\0${event.agentId}`).digest("hex");
     await mkdir(finishesPath(), { recursive: true });
-    await writeJson(join(finishesPath(), `${id}.json`), event);
+    await writeJsonDocument(join(finishesPath(), `${id}.json`), event);
   }
 
   /** Applies completion events saved while writes were failing; safe to repeat. */
@@ -397,15 +400,16 @@ export class RoutineScheduler {
   }
 
   /** Starts a run in a new chat, or records why it didn't; the results chat gets a card either way. */
-  private run(bot: Bot, routine: Routine, trigger: Trigger, due: Date, event?: WebhookEvent, receipt?: string, idempotency?: { receipt: string; digest: string; source: string }): Promise<{ run: RoutineRun; replayed: boolean }> {
+  private run(request: RunRequest): Promise<{ run: RoutineRun; replayed: boolean }> {
     if (this.stopped) return Promise.reject(new Error("The routine scheduler has stopped."));
-    const pending = this.startRun(bot, routine, trigger, due, event, receipt, idempotency);
+    const pending = this.startRun(request);
     this.starts.add(pending);
     void pending.finally(() => this.starts.delete(pending)).catch(() => {});
     return pending;
   }
 
-  private async startRun(bot: Bot, routine: Routine, trigger: Trigger, due: Date, event?: WebhookEvent, receipt?: string, idempotency?: { receipt: string; digest: string; source: string }): Promise<{ run: RoutineRun; replayed: boolean }> {
+  private async startRun(request: RunRequest): Promise<{ run: RoutineRun; replayed: boolean }> {
+    const { bot, routine, trigger, due, event, manualRequestKeyHash, webhookIdempotency } = request;
     let launch = false;
     let reserved: string | null = null;
     let replayed = false;
@@ -413,18 +417,18 @@ export class RoutineScheduler {
       if (this.stopped) throw new Error("The routine scheduler has stopped.");
       const record = records[routine.id] ?? { ...EMPTY_RECORD, runs: [] };
       records[routine.id] = record;
-      if (receipt && record.manualRequests?.[receipt]) {
-        const previousId = record.manualRequests[receipt];
+      if (manualRequestKeyHash && record.manualRequests?.[manualRequestKeyHash]) {
+        const previousId = record.manualRequests[manualRequestKeyHash];
         const previous = record.runs.find((entry) => entry.id === previousId);
         if (!previous) throw new Error(`This request already started run ${previousId}. Its detailed history has expired; the request will not be run again. Use a new key only for a new user request.`);
         return { ...previous };
       }
-      if (receipt && Object.keys(record.manualRequests ?? {}).length >= 10_000) throw new Error("This routine has reached its limit of 10,000 remembered manual tool requests. It can still run on its schedule or from the routine's Run now button.");
-      if (idempotency) {
-        const previous = record.webhookRequests?.[idempotency.receipt];
+      if (manualRequestKeyHash && Object.keys(record.manualRequests ?? {}).length >= 10_000) throw new Error("This routine has reached its limit of 10,000 remembered manual tool requests. It can still run on its schedule or from the routine's Run now button.");
+      if (webhookIdempotency) {
+        const previous = record.webhookRequests?.[webhookIdempotency.requestKeyHash];
         if (previous) {
           // The same source, key and body is one request: answer with its run instead of starting another.
-          if (previous.digest !== idempotency.digest) throw new RoutineWebhookConflict("This routine already accepted that idempotency key with different content. Use a new key for a new request.");
+          if (previous.digest !== webhookIdempotency.digest) throw new RoutineWebhookConflict("This routine already accepted that idempotency key with different content. Use a new key for a new request.");
           const prior = record.runs.find((entry) => entry.id === previous.runId);
           if (!prior) throw new RoutineWebhookUnverifiable(previous.runId);
           replayed = true;
@@ -437,7 +441,7 @@ export class RoutineScheduler {
       }
       const now = new Date().toISOString();
       const run: RoutineRun = { id: `run-${randomBytes(12).toString("hex")}`, trigger, scheduledFor: due.toISOString(), startedAt: now, endedAt: null, status: "running", agentId: newUuid(), output: null, error: null };
-      if (receipt) (record.manualRequests ??= {})[receipt] = run.id;
+      if (manualRequestKeyHash) (record.manualRequests ??= {})[manualRequestKeyHash] = run.id;
       if (trigger === "schedule") record.lastRunAt = due.toISOString();
       try {
         if (!this.paseo) throw new Error(this.host.bootstrapError ?? "Paseo is still connecting. Try again shortly.");
@@ -459,12 +463,12 @@ export class RoutineScheduler {
           launch = true;
           // Reserve the request key before any work starts: a concurrent delivery
           // waits on this same write and reads the reservation, never launching twice.
-          if (idempotency) {
+          if (webhookIdempotency) {
             const requests = (record.webhookRequests ??= {});
-            requests[idempotency.receipt] = { runId: run.id, digest: idempotency.digest, source: idempotency.source, at: now };
-            const receipts = Object.entries(requests);
-            if (receipts.length > WEBHOOK_REQUESTS_MAX) {
-              for (const [key] of receipts.sort((left, right) => Date.parse(left[1].at) - Date.parse(right[1].at)).slice(0, receipts.length - WEBHOOK_REQUESTS_MAX)) delete requests[key];
+            requests[webhookIdempotency.requestKeyHash] = { runId: run.id, digest: webhookIdempotency.digest, source: webhookIdempotency.source, at: now };
+            const entries = Object.entries(requests);
+            if (entries.length > WEBHOOK_REQUESTS_MAX) {
+              for (const [key] of entries.sort((left, right) => Date.parse(left[1].at) - Date.parse(right[1].at)).slice(0, entries.length - WEBHOOK_REQUESTS_MAX)) delete requests[key];
             }
           }
         }
@@ -601,7 +605,7 @@ export class RoutineScheduler {
         for (const routine of bot.routines) {
           if (this.stopped) return;
           const decision = decide(routine, routines[routine.id]?.lastRunAt ?? null, now);
-          if (decision.action === "run") await this.run(bot, routine, "schedule", decision.due);
+          if (decision.action === "run") await this.run({ bot, routine, trigger: "schedule", due: decision.due });
           else if (decision.action === "skip-missed") {
             await this.update((records) => {
               const record = records[routine.id] ?? { ...EMPTY_RECORD, runs: [] };
@@ -633,7 +637,7 @@ export class RoutineScheduler {
     const reply = (status: number, body: Record<string, unknown>) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (this.stopped) return reply(503, { error: "The routine scheduler has stopped." }), true;
     if (request.method !== "POST") return reply(405, { error: "Use POST." }), true;
-    const expected = (await readJson<Record<string, string>>(hooksPath(), {}))[routineId];
+    const expected = (await this.hooksStore.read())[routineId];
     if (!expected || !/^[a-f0-9]{48}$/.test(expected) || !timingSafeEqual(Buffer.from(expected), Buffer.from(secret))) return reply(404, { error: "not found" }), true;
     const values = await this.host.values();
     const bot = values?.bots.find((entry) => isBotActive(entry) && entry.routines.some((routine) => routine.id === routineId));
@@ -656,7 +660,7 @@ export class RoutineScheduler {
     const idempotency = webhookIdentity(request, body);
     if (idempotency === null) return reply(400, { error: "Idempotency-Key must be a nonempty header of at most 300 characters." }), true;
     try {
-      const { run, replayed } = await this.run(bot, routine, "webhook", new Date(now), event, undefined, idempotency ?? undefined);
+      const { run, replayed } = await this.run({ bot, routine, trigger: "webhook", due: new Date(now), event, webhookIdempotency: idempotency ?? undefined });
       // A replay answers with the run this key already started; it starts no new work.
       reply(replayed ? 200 : run.status === "running" ? 202 : run.status === "skipped-busy" ? 429 : 500, {
         status: run.status,
@@ -678,7 +682,7 @@ export class RoutineScheduler {
  * key, and the body's digest. A request without the header keeps the old
  * "every call is a new run" behavior (undefined). null means the header is invalid.
  */
-function webhookIdentity(request: IncomingMessage, body: string): { receipt: string; digest: string; source: string } | null | undefined {
+function webhookIdentity(request: IncomingMessage, body: string): WebhookIdempotency | null | undefined {
   const raw = request.headers["idempotency-key"];
   const key = Array.isArray(raw) ? raw[0] : raw;
   if (key === undefined) return undefined;
@@ -686,7 +690,7 @@ function webhookIdentity(request: IncomingMessage, body: string): { receipt: str
   const sourceHeader = request.headers["x-webhook-source"];
   const source = ((Array.isArray(sourceHeader) ? sourceHeader[0] : sourceHeader) ?? "webhook").trim().slice(0, 200) || "webhook";
   return {
-    receipt: createHash("sha256").update(`${source}\0${key}`).digest("hex"),
+    requestKeyHash: createHash("sha256").update(`${source}\0${key}`).digest("hex"),
     digest: createHash("sha256").update(body).digest("hex"),
     source,
   };

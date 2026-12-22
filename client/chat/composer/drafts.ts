@@ -3,9 +3,6 @@ import { appendDraftText } from "./logic";
 import { useDeviceStorage } from "./storage";
 import type { DeviceStore } from "../../device-store";
 import { ComposerDraftStore } from "./draft-store";
-import { mutateDraft } from "./draft-mutations";
-import { isDraftAttachmentPending, isDraftCreationPending, subscribeDraftCreation } from "./draft-creation";
-import { isQueuePaused, subscribeQueuePause } from "./queue-pause";
 
 // ---------------------------------------------------------------- drafts
 
@@ -19,36 +16,36 @@ export function useDraftStore(): ComposerDraftStore {
 
 export function useDraftCreationPending(store: ComposerDraftStore, key: string): boolean {
   return useSyncExternalStore(
-    (listener) => subscribeDraftCreation(store, key, listener),
-    () => isDraftCreationPending(store, key),
-    () => isDraftCreationPending(store, key),
+    (listener) => store.subscribeActivity(key, listener),
+    () => store.isCreationPending(key),
+    () => store.isCreationPending(key),
   );
 }
 
 export function useDraftAttachmentPending(store: ComposerDraftStore, key: string): boolean {
   return useSyncExternalStore(
-    (listener) => subscribeDraftCreation(store, key, listener),
-    () => isDraftAttachmentPending(store, key),
-    () => isDraftAttachmentPending(store, key),
+    (listener) => store.subscribeActivity(key, listener),
+    () => store.isAttachmentPending(key),
+    () => store.isAttachmentPending(key),
   );
 }
 
 export async function insertDraftText(store: ComposerDraftStore, key: string, text: string): Promise<void> {
   if (!text.trim()) return;
-  await mutateDraft(store, key, (current) => ({ ...current, text: appendDraftText(current.text, text) }), { focus: true });
+  await store.mutate(key, (current) => ({ ...current, text: appendDraftText(current.text, text) }), { focus: true });
 }
 
 // ---------------------------------------------------------------- queue
 
-// The session outbox owns the per-chat queue; this file re-exports its React
-// bindings so the composer keeps importing drafts and queue from one place.
+// The session outbox owns the per-chat queue and its pause state; this file
+// re-exports its React bindings so the composer imports drafts and queue from one place.
 export {
+  isQueuePaused,
   queueMessage,
   requeueFront,
+  setQueuePaused,
+  subscribeQueuePause,
   takeQueuedMessage,
   useQueue,
+  useQueuePaused,
 } from "../session/outbox";
-
-export function useQueuePaused(key: string): boolean {
-  return useSyncExternalStore(subscribeQueuePause, () => isQueuePaused(key), () => isQueuePaused(key));
-}

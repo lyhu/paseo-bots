@@ -4,7 +4,25 @@ import { isDraftEmpty, parseDrafts, serializeDrafts, type ComposerDraft } from "
 
 const DRAFTS_KEY = "@paseo-bots:composer-drafts";
 
-/** Durable drafts with explicit pre-hydration deletions. */
+export type DraftContent = Pick<ComposerDraft, "text" | "attachments">;
+
+export interface DraftTarget {
+  isActive(): boolean;
+  read(): DraftContent;
+  apply(draft: DraftContent, focus: boolean): void;
+}
+
+interface DraftActivity {
+  creating: boolean;
+  attachments: number;
+  revision: number;
+  listeners: Set<() => void>;
+}
+
+/**
+ * 单个设备存储上的草稿深 module：
+ * 统一持有持久化草稿与墓碑、活跃 composer 目标同步、以及新建会话/附件并发锁（零外挂 WeakMap）。
+ */
 export class ComposerDraftStore {
   private drafts: Record<string, ComposerDraft>;
   private touched = new Set<string>();
@@ -12,6 +30,8 @@ export class ComposerDraftStore {
   private loading: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<() => void>();
+  private readonly activities = new Map<string, DraftActivity>();
+  private readonly targets = new Map<string, Set<DraftTarget>>();
 
   constructor(private readonly storage: DraftStorage) {
     this.drafts = parseDrafts(storage.readItemSync(DRAFTS_KEY));
@@ -69,5 +89,105 @@ export class ComposerDraftStore {
       this.storage.reportError?.(error);
       throw error;
     }
+  }
+
+  // ---------------------------------------------------------------- creation & attachment locks
+
+  private activity(key: string): DraftActivity {
+    let state = this.activities.get(key);
+    if (!state) {
+      state = { creating: false, attachments: 0, revision: 0, listeners: new Set() };
+      this.activities.set(key, state);
+    }
+    return state;
+  }
+
+  private emitActivity(state: DraftActivity): void {
+    for (const listener of state.listeners) listener();
+  }
+
+  isCreationPending(key: string): boolean {
+    return this.activities.get(key)?.creating ?? false;
+  }
+
+  isAttachmentPending(key: string): boolean {
+    return (this.activities.get(key)?.attachments ?? 0) > 0;
+  }
+
+  subscribeActivity(key: string, listener: () => void): () => void {
+    const state = this.activity(key);
+    state.listeners.add(listener);
+    return () => { state.listeners.delete(listener); };
+  }
+
+  /** Acquire before the first await; release in finally, even if creation fails. */
+  beginCreation(key: string): () => void {
+    const state = this.activity(key);
+    if (state.creating) throw new Error("This chat is still being created. Your next message is saved in the draft.");
+    if (state.attachments) throw new Error("Wait for the attachments to finish before sending.");
+    state.creating = true;
+    state.revision++;
+    this.emitActivity(state);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      state.creating = false;
+      this.emitActivity(state);
+    };
+  }
+
+  /** Accepted files finish normally; another mount cannot send ahead of them. */
+  beginAttachments(key: string): () => void {
+    const state = this.activity(key);
+    if (state.creating) throw new Error("Wait for the new chat to open before adding attachments.");
+    state.attachments++;
+    this.emitActivity(state);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      state.attachments--;
+      this.emitActivity(state);
+    };
+  }
+
+  /** A picker opened before Send must not attach to its old draft afterward. */
+  creationGuard(key: string): () => boolean {
+    const state = this.activity(key);
+    const revision = state.revision;
+    const wasIdle = !state.creating;
+    return () => wasIdle && !state.creating && state.revision === revision;
+  }
+
+  // ---------------------------------------------------------------- live target mutations
+
+  listenForMutation(key: string, target: DraftTarget): () => void {
+    let listeners = this.targets.get(key);
+    if (!listeners) { listeners = new Set(); this.targets.set(key, listeners); }
+    listeners.add(target);
+    return () => {
+      listeners.delete(target);
+      if (!listeners.size && this.targets.get(key) === listeners) this.targets.delete(key);
+    };
+  }
+
+  private activeTarget(key: string): DraftTarget | undefined {
+    // Prefer the most recently mounted visible composer if a route transition
+    // briefly leaves both copies laid out.
+    return [...this.targets.get(key) ?? []].reverse().find((target) => target.isActive());
+  }
+
+  /** Merge late async work into current typing without returning focus to an old tab. */
+  async mutate(key: string, mutate: (current: DraftContent) => DraftContent, options: { focus?: boolean } = {}): Promise<void> {
+    let owner = this.activeTarget(key);
+    if (!owner) {
+      await this.load();
+      owner = this.activeTarget(key);
+    }
+    const current = owner?.read() ?? this.get(key) ?? { text: "", attachments: [] };
+    const next = mutate({ text: current.text, attachments: current.attachments });
+    this.set(key, next);
+    for (const target of this.targets.get(key) ?? []) target.apply(next, target === owner && options.focus === true);
   }
 }

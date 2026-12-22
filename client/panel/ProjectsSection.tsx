@@ -11,7 +11,7 @@ import { translate, useI18n, useT } from "../i18n";
 import { confirmDialog, errorText } from "../native";
 import { ui } from "../typography";
 import type { PanelProps } from "./BotPanel";
-import { Alert, Button, CardNote, DrillRow, InputField, RowText, SectionLink, SheetActions, StatusBadge, Switch, TextAreaField, type BadgeVariant } from "./controls";
+import { Alert, Button, CardNote, DrillRow, InputField, SectionLink, SheetActions, StatusBadge, Switch, TextAreaField, type BadgeVariant } from "./controls";
 
 type Colors = PanelProps["colors"];
 
@@ -153,9 +153,22 @@ function LinkSheet({ colors, link, active, onClose }: { colors: Colors; link: Pr
   const [maxAgents, setMaxAgents] = useState(String(link.maxConcurrentAgents));
   const [provider, setProvider] = useState(link.defaults.provider ?? "");
   const [model, setModel] = useState(link.defaults.model ?? "");
+  const [defaultWorkspaceId, setDefaultWorkspaceId] = useState<string | null>(link.defaultWorkspaceId);
+  const [wsNotes, setWsNotes] = useState<Record<string, string>>(() =>
+    Object.fromEntries(link.workspaces.filter((workspace) => !workspace.archived).map((workspace) => [workspace.id, workspace.notes])),
+  );
   const [busy, setBusy] = useState(false);
   const maxValue = /^\s*\d+\s*$/.test(maxAgents) ? Number.parseInt(maxAgents, 10) : Number.NaN;
   const maxValid = Number.isInteger(maxValue) && maxValue >= 1 && maxValue <= 8;
+  const editedWsNotes: Record<string, string> = {};
+  const expectedWsNotes: Record<string, string> = {};
+  for (const workspace of initial.workspaces.filter((entry) => !entry.archived)) {
+    const nextNote = (wsNotes[workspace.id] ?? workspace.notes).trim();
+    if (nextNote !== workspace.notes) {
+      editedWsNotes[workspace.id] = nextNote;
+      expectedWsNotes[workspace.id] = workspace.notes;
+    }
+  }
   const patch = {
     ...(env.trim() !== initial.env ? { env: env.trim() } : {}),
     ...(purpose !== initial.purpose ? { purpose } : {}),
@@ -164,10 +177,19 @@ function LinkSheet({ colors, link, active, onClose }: { colors: Colors; link: Pr
     ...(maxValid && maxValue !== initial.maxConcurrentAgents ? { maxConcurrentAgents: maxValue } : {}),
     ...((provider.trim() || null) !== initial.defaults.provider ? { provider: provider.trim() || null } : {}),
     ...((model.trim() || null) !== initial.defaults.model ? { model: model.trim() || null } : {}),
+    ...(defaultWorkspaceId !== initial.defaultWorkspaceId ? { defaultWorkspaceId } : {}),
+    ...(Object.keys(editedWsNotes).length ? { workspaceNotes: editedWsNotes } : {}),
   };
   const changed = Object.keys(patch) as (keyof typeof patch)[];
   // The server compares each edited field with these opening values and refuses the save if it changed meanwhile.
-  const expected = Object.fromEntries(changed.map((key) => [key, key === "provider" || key === "model" ? initial.defaults[key] : initial[key]]));
+  const expected = Object.fromEntries(changed.map((key) => [
+    key,
+    key === "provider" || key === "model"
+      ? initial.defaults[key]
+      : key === "workspaceNotes"
+        ? expectedWsNotes
+        : initial[key],
+  ]));
   const refresh = () => queryClient.invalidateQueries({ queryKey: listKey(link.botId) });
 
   const run = async (work: () => Promise<unknown>, close: boolean) => {
@@ -212,11 +234,31 @@ function LinkSheet({ colors, link, active, onClose }: { colors: Colors; link: Pr
         </SettingsCard>
         <SettingsCard>
           {workspaces.length === 0 ? <CardNote colors={colors} text={tr("No workspaces seen yet")} /> : null}
-          {workspaces.map((workspace) => (
-            <View key={workspace.id} style={{ paddingVertical: 10, paddingHorizontal: 16 }}>
-              <RowText colors={colors} label={`${workspace.name}${workspace.id === link.defaultWorkspaceId ? ` (${translate(locale, "default")})` : ""}`} hint={[workspace.branch, workspace.notes || workspace.directory].filter(Boolean).join(" · ")} hintLines={2} />
-            </View>
-          ))}
+          {workspaces.map((workspace) => {
+            const isDefault = workspace.id === defaultWorkspaceId;
+            return (
+              <View key={workspace.id} style={{ paddingVertical: 8, gap: 4 }}>
+                <SettingsRow
+                  label={`${workspace.name}${isDefault ? ` (${translate(locale, "default")})` : ""}`}
+                  hint={[workspace.branch, workspace.directory].filter(Boolean).join(" · ")}
+                >
+                  <Button
+                    colors={colors}
+                    variant="ghost"
+                    label={isDefault ? tr("Clear default") : tr("Set default")}
+                    disabled={busy}
+                    onPress={() => setDefaultWorkspaceId(isDefault ? null : workspace.id)}
+                  />
+                </SettingsRow>
+                <InputField
+                  colors={colors}
+                  label={translate(locale, "Workspace notes: {{name}}", { name: workspace.name })}
+                  initialValue={wsNotes[workspace.id] ?? workspace.notes}
+                  onChangeText={(value) => setWsNotes((current) => ({ ...current, [workspace.id]: value }))}
+                />
+              </View>
+            );
+          })}
         </SettingsCard>
         {active ? <Alert colors={colors} variant="warning" description={tr("Stop active agents or wait for them to finish before unlinking.")} /> : null}
         <SheetActions leading={<Button colors={colors} variant="ghost" icon="Trash2" label={tr("Unlink")} disabled={busy || active} onPress={() => void remove()} />}>

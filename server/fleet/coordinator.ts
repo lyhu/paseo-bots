@@ -68,8 +68,6 @@ export interface RunReport {
   reconciled: { incidentId: string; status: PublishRequest["status"] }[];
 }
 
-const T = (now: () => string) => now();
-
 function maxSeverity(a: Incident["severity"], b: Incident["severity"]): Incident["severity"] {
   const rank = { notice: 0, warning: 1, critical: 2 } as const;
   return rank[b] > rank[a] ? b : a;
@@ -106,7 +104,7 @@ export class FleetCoordinator {
    * incident instead of opening another; the same delivery id is a no-op.
    */
   async ingestAlert(input: AlertInput): Promise<AlertOutcome> {
-    const at = input.at ?? T(this.now);
+    const at = input.at ?? this.now();
     const dedupeKey = dedupeKeyOf(input);
     return this.store.change((state) => {
       const observation = (id: string): Observation => ({
@@ -257,7 +255,7 @@ export class FleetCoordinator {
         approvalRef: options.approvalRef ?? null,
         status: "pending",
         deploymentId: null,
-        requestedAt: T(this.now),
+        requestedAt: this.now(),
         resolvedAt: null,
         lastCheckedAt: null,
         detail: null,
@@ -302,31 +300,13 @@ export class FleetCoordinator {
       if (!lookup) continue;
       const updated = await this.store.change((state) => {
         const target = this.mustFind(state, incident.id);
-        const request = target.publish;
-        if (!request) return null;
-        if (request.status === lookup.status) {
-          target.publish = { ...request, lastCheckedAt: T(this.now) };
+        const current = target.publish;
+        if (!current) return null;
+        if (current.status === lookup.status) {
+          target.publish = { ...current, lastCheckedAt: this.now() };
           return { ...target };
         }
-        request.status = lookup.status;
-        request.deploymentId = lookup.deploymentId ?? request.deploymentId;
-        request.detail = lookup.detail;
-        request.lastCheckedAt = T(this.now);
-        if (lookup.status !== "unknown") request.resolvedAt = T(this.now);
-        if (lookup.status === "succeeded") {
-          target.stage = "observing";
-          target.status = "open";
-          target.nextAction = "灰度观察：等待拨测与指标确认";
-          target.healthyDigest = target.productionRevision ?? target.healthyDigest;
-          this.addEvidence(target, { kind: "publish", summary: `发布成功 ${request.deploymentId ?? request.requestId}`, value: request.artifactDigest, url: null, source: "publish" });
-        } else if (lookup.status === "rejected" || lookup.status === "failed") {
-          target.stage = "blocked";
-          target.status = "open";
-          target.blockedReason = lookup.detail ?? `发布${lookup.status === "rejected" ? "被拒绝" : "失败"}`;
-          target.nextAction = "人工确认发布失败原因";
-          this.addEvidence(target, { kind: "publish", summary: `发布${lookup.status === "rejected" ? "被拒绝" : "失败"}：${request.requestId}`, value: null, url: null, source: "publish" });
-        }
-        this.touch(target);
+        this.applyPublishLookup(target, lookup);
         return { ...target };
       });
       if (updated) reconciled.push({ incidentId: incident.id, status: updated.publish!.status });
@@ -405,7 +385,7 @@ export class FleetCoordinator {
   private enqueueIn(state: CoordinatorState, incident: Incident, action: OutboxEntry["action"], payload: Record<string, unknown>, key = `${incident.id}:${action}`): OutboxEntry {
     const existing = state.outbox.find((entry) => entry.key === key);
     if (existing) return { ...existing };
-    const at = T(this.now);
+    const at = this.now();
     const entry: OutboxEntry = {
       id: `ob_${randomUUID()}`,
       incidentId: incident.id,
@@ -504,7 +484,7 @@ export class FleetCoordinator {
       const current = incident.attempts.find((item) => item.id === entry.key);
       if (current) {
         current.status = result.passed ? "succeeded" : "failed";
-        current.endedAt = T(this.now);
+        current.endedAt = this.now();
         current.summary = result.passed ? "CI 通过" : "CI 失败";
       }
       if (result.pipelineUrl) this.addEvidence(incident, { kind: "ci", summary: `CI ${result.passed ? "通过" : "失败"}`, value: commit, url: result.pipelineUrl, source: "ci" });
@@ -515,7 +495,7 @@ export class FleetCoordinator {
           branch: null,
           prUrl: null,
           ciUrl: result.pipelineUrl,
-          at: T(this.now),
+          at: this.now(),
         };
         // A late CI answer must not pull an incident back from ready or later.
         if (incident.stage === "detected" || incident.stage === "developing") incident.stage = "testing";
@@ -606,31 +586,39 @@ export class FleetCoordinator {
   private async applyLookup(incidentId: string, lookup: { status: "accepted" | "rejected" | "succeeded" | "failed" | "unknown"; deploymentId: string | null; detail: string | null }): Promise<void> {
     await this.store.change((state) => {
       const incident = this.mustFind(state, incidentId);
-      const request = incident.publish;
-      if (!request) return;
-      request.status = lookup.status;
-      request.deploymentId = lookup.deploymentId ?? request.deploymentId;
-      request.detail = lookup.detail;
-      request.lastCheckedAt = T(this.now);
-      if (lookup.status === "accepted") {
-        request.resolvedAt = T(this.now);
-        incident.stage = "publishing";
-        incident.nextAction = "发布已受理，等待发布完成回执";
-      } else if (lookup.status === "unknown") {
-        incident.nextAction = "发布结果未知，向发布系统核对后再决定";
-      } else if (lookup.status === "succeeded") {
-        request.resolvedAt = T(this.now);
-        incident.stage = "observing";
-        incident.nextAction = "灰度观察：等待拨测与指标确认";
-      } else {
-        request.resolvedAt = T(this.now);
-        incident.stage = "blocked";
-        incident.status = "open";
-        incident.blockedReason = lookup.detail ?? `发布${lookup.status === "rejected" ? "被拒绝" : "失败"}`;
-        incident.nextAction = "人工确认发布失败原因";
-      }
-      this.touch(incident);
+      this.applyPublishLookup(incident, lookup);
     });
+  }
+
+  /** 将发布系统回执（即时返回或对账查询）统一归约到 incident 与 publish 状态，避免两处路径分叉。 */
+  private applyPublishLookup(incident: Incident, lookup: { status: "accepted" | "rejected" | "succeeded" | "failed" | "unknown"; deploymentId: string | null; detail: string | null }): void {
+    const request = incident.publish;
+    if (!request) return;
+    const at = this.now();
+    request.status = lookup.status;
+    request.deploymentId = lookup.deploymentId ?? request.deploymentId;
+    request.detail = lookup.detail;
+    request.lastCheckedAt = at;
+    if (lookup.status !== "unknown") request.resolvedAt = at;
+    if (lookup.status === "accepted") {
+      incident.stage = "publishing";
+      incident.nextAction = "发布已受理，等待发布完成回执";
+    } else if (lookup.status === "unknown") {
+      incident.nextAction = "发布结果未知，向发布系统核对后再决定";
+    } else if (lookup.status === "succeeded") {
+      incident.stage = "observing";
+      incident.status = "open";
+      incident.nextAction = "灰度观察：等待拨测与指标确认";
+      incident.healthyDigest = incident.productionRevision ?? incident.healthyDigest;
+      this.addEvidence(incident, { kind: "publish", summary: `发布成功 ${request.deploymentId ?? request.requestId}`, value: request.artifactDigest, url: null, source: "publish" });
+    } else {
+      incident.stage = "blocked";
+      incident.status = "open";
+      incident.blockedReason = lookup.detail ?? `发布${lookup.status === "rejected" ? "被拒绝" : "失败"}`;
+      incident.nextAction = "人工确认发布失败原因";
+      this.addEvidence(incident, { kind: "publish", summary: `发布${lookup.status === "rejected" ? "被拒绝" : "失败"}：${request.requestId}`, value: null, url: null, source: "publish" });
+    }
+    this.touch(incident);
   }
 
   private async settle(entry: OutboxEntry, status: "done" | "failed", error: string | null): Promise<"done" | "pending" | "failed"> {
@@ -638,7 +626,7 @@ export class FleetCoordinator {
       const target = state.outbox.find((item) => item.id === entry.id);
       if (!target) return status;
       target.attempts += 1;
-      target.updatedAt = T(this.now);
+      target.updatedAt = this.now();
       target.lastError = error;
       if (status === "done") {
         target.status = "done";
@@ -661,7 +649,7 @@ export class FleetCoordinator {
       const incident = this.mustFind(state, entry.incidentId);
       const existing = incident.attempts.find((item) => item.id === entry.key);
       if (existing) return { ...existing };
-      const at = T(this.now);
+      const at = this.now();
       const attempt: Attempt = {
         id: entry.key,
         kind,
@@ -683,16 +671,16 @@ export class FleetCoordinator {
     if (!attempt) return;
     attempt.status = status;
     attempt.summary = summary;
-    attempt.endedAt = T(this.now);
+    attempt.endedAt = this.now();
   }
 
   private addEvidence(incident: Incident, evidence: Omit<Evidence, "id" | "at">): void {
-    incident.evidence.push({ id: `ev_${randomUUID()}`, at: T(this.now), ...evidence });
+    incident.evidence.push({ id: `ev_${randomUUID()}`, at: this.now(), ...evidence });
     if (incident.evidence.length > 200) incident.evidence.splice(0, incident.evidence.length - 200);
   }
 
   private touch(incident: Incident): void {
-    incident.updatedAt = T(this.now);
+    incident.updatedAt = this.now();
     incident.version += 1;
   }
 

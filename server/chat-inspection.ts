@@ -61,7 +61,7 @@ export async function inspectBotChat(
   const labels = agent.labels ?? {};
   const status = agent.status ?? "idle";
   const pendingPermission = (agent.pendingPermissions?.length ?? 0) > 0;
-  const busy = status === "running" || status === "initializing";
+  const busy = status === "running" || status === "initializing" || Boolean((agent as { activeTurn?: unknown }).activeTurn);
   const chat: BotChatSnapshot = {
     agentId,
     title: agent.title ?? null,

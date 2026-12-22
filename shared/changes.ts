@@ -479,7 +479,7 @@ function applyChange(values: BotSettingsValues, change: Change, context: ApplyCo
         createdAt: context.now,
       };
       bot = withFields(bot, change, context);
-      if (template && ["builder", "project-lead", "fleet-ops", "cluster-ops"].includes(template.id) && change.instructions !== undefined) {
+      if (template?.appendCustomInstructions && change.instructions !== undefined) {
         bot.soul = [template.soul, bot.soul].filter(Boolean).join("\n\n");
       }
       bot = withLibraryItems(bot, library, "skill", change.skills);

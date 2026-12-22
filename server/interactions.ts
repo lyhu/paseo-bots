@@ -9,6 +9,7 @@ import {
   validateInteractionResponse, type Interaction, type InteractionResponse, type InteractionSpec,
 } from "../shared/interaction";
 import { pluginDataPath } from "./bot-home";
+import { isOutcomeUnknownError } from "./chat-delivery";
 import { inspectBotChat } from "./chat-inspection";
 import type { BotsHost } from "./host";
 import type { PaseoApi } from "./paseo";
@@ -216,9 +217,8 @@ export class InteractionStore {
         try {
           await agent.send(interactionReplyText(card, response), { messageId: `bots-card-${card.id}`, activeTurnBehavior: "steer" });
         } catch (error) {
-          const code = (error as { code?: unknown } | null)?.code;
           const message = error instanceof Error ? error.message : String(error);
-          card = { ...card, error: code === "agent_request_outcome_unknown" || message.includes("agent_request_outcome_unknown")
+          card = { ...card, error: isOutcomeUnknownError(error)
             ? "Paseo received the response, but delivery could not be confirmed. Check this chat before taking further action. Retrying keeps the same answer and will not send a duplicate."
             : message.slice(0, 1000) || "The answer could not be delivered. Retry when the host reconnects." };
           await this.write(card);

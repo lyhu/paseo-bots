@@ -6,6 +6,7 @@ import { PaseoConnection, type PaseoListener } from "./host/paseo-connection";
 import { RoutineRegistry } from "./host/routine-registry";
 import type { RoutineService } from "./routine-service";
 import type { RemoteServices } from "./remote";
+import { HandoffService } from "./handoffs";
 
 // 每个 server 功能都需要两样东西：已保存的 settings（server 端只读）与插件的 Paseo API。
 // 这里只做 settings 读取与三个内部 module 的组合；连接、chat 归属索引与 routine 注册
@@ -31,6 +32,13 @@ export class BotsHost {
   }
 
   private remote: RemoteServices | null = null;
+  private handoffService: HandoffService | null = null;
+
+  /** 单宿主共享的 Bot Handoff 深 module（持有唯一 Delegations 写队列与续聊锁）。 */
+  get handoffs(): HandoffService {
+    if (!this.handoffService) this.handoffService = new HandoffService(this);
+    return this.handoffService;
+  }
 
   /** Project links, remote dispatch and activity (server/remote). */
   attachRemote(services: RemoteServices): () => void {

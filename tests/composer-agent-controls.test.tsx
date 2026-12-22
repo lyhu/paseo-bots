@@ -15,6 +15,7 @@ vi.mock("react-native", () => ({
   ActivityIndicator: "ActivityIndicator",
   useWindowDimensions: () => mocked.dimensions,
 }));
+vi.mock("@getpaseo/plugin/client/ui", () => ({ Icon: "Icon" }));
 vi.mock("../client/ui/Menu", () => ({
   useMenu: () => ({ open: mocked.open, close: mocked.close }),
   measureAnchor: mocked.measureAnchor,
@@ -151,12 +152,25 @@ describe("composer AgentControls", () => {
     expect(texts(tree)).toEqual(["Claude"]);
   });
 
+  it("lets long model names use the available toolbar space and wrap in the menu", async () => {
+    const view = defaultView();
+    const label = "deepseek-v4-flash-0731 (x170 production)";
+    view.model.label = label;
+    view.models[0]!.label = label;
+    const { tree } = mount({ view });
+    const button = byLabel(tree, `Model: ${label}`);
+    expect(button.props.style.maxWidth).toBeUndefined();
+    expect(button.props.style.flexShrink).toBe(1);
+    await press(tree, `Model: ${label}`);
+    expect(mocked.open.mock.calls[0]![0].entries[0]).toMatchObject({ label, wrapLabel: true });
+  });
+
   it("opens only the model options from the wide model pill, with the current option selected", async () => {
     const { tree } = mount();
     await press(tree, "Model: Claude");
     expect(mocked.open).toHaveBeenCalledOnce();
     const spec = mocked.open.mock.calls[0]![0];
-    expect(spec).toMatchObject({ anchor: { x: 10, y: 20, width: 100, height: 28 }, align: "start", width: 240, title: "Model" });
+    expect(spec).toMatchObject({ anchor: { x: 10, y: 20, width: 100, height: 28 }, align: "start", width: 440, title: "Model" });
     expect(spec.entries.filter((entry: { kind?: string }) => entry.kind === "separator")).toHaveLength(0);
     expect(spec.entries.map((entry: { label: string }) => entry.label)).toEqual(["Claude", "GPT"]);
     expect(spec.entries.find((entry: { label: string }) => entry.label === "Claude").selected).toBe(true);

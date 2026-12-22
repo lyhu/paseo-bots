@@ -6,7 +6,7 @@ import { providerEntries } from "../../shared/providers";
 import { newUuid } from "../../shared/uuid";
 import type { PaseoApi } from "../paseo";
 import { byIdOrName, visibleWorkspaces, workspaceName } from "./discovery";
-import { RemoteError, classifyRemoteError } from "./hosts";
+import { RemoteError, classifyRemoteError, isTransientRemoteError } from "./hosts";
 import type { RemoteServices } from "./index";
 import { dispatchIdentity, recoverLost, sha, type AgentView } from "./states";
 import { lastReply, waitForTurn } from "./watcher";
@@ -106,10 +106,11 @@ export async function resolveProvider(api: PaseoApi, wanted: { provider?: string
     const legacy = chosen.provider === "antigravity" && /^(.*)-(xhigh|high|medium|low|minimal)$/.exec(candidate);
     if (legacy && !models.some((entry) => entry.id === candidate)) {
       const base = models.find((entry) => entry.id === legacy[1] && entry.isSelectable !== false);
-      if (!base) throw new RemoteError("NO_PROVIDER", `Model ${candidate} isn't offered by antigravity on this host.`);
-      model = base.id;
-      thinking ??= legacy[2];
-      break;
+      if (base) {
+        model = base.id;
+        thinking ??= legacy[2];
+        break;
+      }
     }
     skipped.add(candidate);
   }
@@ -162,6 +163,10 @@ export interface DelegateResult {
   retryOf?: Dispatch | null;
 }
 
+function activeCountForTarget(rows: readonly Dispatch[], target: { linkId: string | null; serverId: string; workspaceId: string }): number {
+  return rows.filter((row) => isActiveDispatch(row.state) && (target.linkId ? row.linkId === target.linkId : row.serverId === target.serverId && row.workspaceId === target.workspaceId)).length;
+}
+
 /** Starts a remote agent for a target. The guard has already passed. */
 export async function startDispatch(services: RemoteServices, requester: Requester, target: DispatchTarget, input: DelegateInput): Promise<DelegateResult> {
   const { hosts, dispatches } = services;
@@ -202,7 +207,7 @@ export async function startDispatch(services: RemoteServices, requester: Request
       existing = rows.find((row) => row.id === ident.id);
     }
     if (existing) return { kind: "existing", row: existing, retryOf: null };
-    const busy = rows.filter((row) => isActiveDispatch(row.state) && (target.link ? row.linkId === target.link.id : row.serverId === target.serverId && row.workspaceId === prepared.workspace.id)).length;
+    const busy = activeCountForTarget(rows, { linkId: target.link?.id ?? null, serverId: target.serverId, workspaceId: prepared.workspace.id });
     if (busy >= target.maxConcurrent) throw new RemoteError("MAX_CONCURRENT", `${busy} of ${target.maxConcurrent} agents are already active there. Wait for a report, or stop one with stop_agent.`);
     const row: Dispatch = {
       id: ident.id, idempotencyKey: ident.idempotencyKey, digest, botId: requester.bot.id, chatId: requester.chatId, linkId: target.link?.id ?? null,
@@ -245,7 +250,7 @@ export async function startDispatch(services: RemoteServices, requester: Request
         await dispatches.patch(id, (current) => (current.agentId ? null : { ...current, state: "failed", stateReason: reason })).catch(() => undefined);
         throw new RemoteError("REQUEST_KEY_CONFLICT", "The host already has this request with different content. Use a new request_key.");
       }
-      if (["outcome_unknown", "transport", "host_offline", "local_disconnected"].includes(kind)) {
+      if (isTransientRemoteError(kind)) {
         const row = await dispatches.patch(id, (current) => ({ ...current, state: "unknown", stateReason: redactSecrets(error instanceof Error ? error.message : String(error)) }));
         return { row: row ?? claim.row, reused: false, note: "OUTCOME_UNKNOWN", retryOf: claim.retryOf };
       }
@@ -328,7 +333,7 @@ async function sendFollowUp(services: RemoteServices, bot: Bot, ref: string, tex
     const current = rows.find((item) => item.id === row.id);
     if (!current || ["stopped", "lost", "interrupted"].includes(current.state)) throw new RemoteError("AGENT_CLOSED", "This dispatch is closed.");
     if (!isActiveDispatch(current.state)) {
-      const busy = rows.filter((other) => isActiveDispatch(other.state) && (row.linkId ? other.linkId === row.linkId : other.serverId === row.serverId && other.workspaceId === row.workspaceId)).length;
+      const busy = activeCountForTarget(rows, { linkId: row.linkId, serverId: row.serverId, workspaceId: row.workspaceId });
       if (busy >= maxConcurrent) throw new RemoteError("MAX_CONCURRENT", `${busy} of ${maxConcurrent} agents are already active there. Wait for a report, or stop one with stop_agent.`);
     }
     const original = { state: current.state, followUps: current.followUps, followUpKeys: current.followUpKeys, wake: current.wake };
@@ -354,7 +359,7 @@ async function sendFollowUp(services: RemoteServices, bot: Bot, ref: string, tex
       }
     });
   } catch (error) {
-    if (!attempted || !["outcome_unknown", "transport", "host_offline", "local_disconnected"].includes(classifyRemoteError(error))) {
+    if (!attempted || !isTransientRemoteError(classifyRemoteError(error))) {
       await services.dispatches.patch(row.id, (current) => ({ ...current, ...claim }));
     } else {
       services.watcher.track(row.id);
@@ -397,7 +402,7 @@ export async function checkDispatch(services: RemoteServices, bot: Bot, ref: str
     const reply = "reply" in result ? result.reply ?? row.lastReply : row.lastReply;
     return { row, reply: reply && redactSecrets(reply), stale: false };
   } catch (error) {
-    if (!["host_offline", "transport", "local_disconnected", "outcome_unknown"].includes(classifyRemoteError(error)) && !(error instanceof RemoteError)) throw error;
+    if (!isTransientRemoteError(classifyRemoteError(error)) && !(error instanceof RemoteError)) throw error;
     return { row, reply: row.wake ? null : row.lastReply, stale: true };
   }
 }

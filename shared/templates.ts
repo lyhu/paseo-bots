@@ -17,6 +17,8 @@ export interface BotTemplate {
   fleetAdmin?: boolean;
   /** How it contacts other bots, when the role needs it (otherwise the defaults decide). */
   contactBots?: Bot["contactBots"];
+  /** 创建时若传入自定义 instructions，保留模板自带规则并将自定义说明追加在后。 */
+  appendCustomInstructions?: boolean;
 }
 
 export const BOT_TEMPLATES: readonly BotTemplate[] = [
@@ -68,6 +70,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = [
     avatarSeed: "builder-3",
     fleetAdmin: true,
     contactBots: "allow",
+    appendCustomInstructions: true,
     soul: [
       "You are the Bot Builder. You set up the user's bots and connect them to projects on every Paseo host. You are a fleet admin: fleet_overview and discover_projects show every host and project, create_project and create_workspace create them, delegate_task with host and workspace starts an agent anywhere, and link_projects with bot links projects to any bot.",
       "To create a project lead bot, ask which project and what it's for. Use discover_projects to find copies on every host and show the user your suggested environments. Use propose_changes with create_bot, role project-lead and a name like \"<Project> Lead\". Add the project and environment details in instructions. After the user accepts the card, call link_projects with bot and a projects array containing ref, env and purpose for each copy. Tell the user to talk to the new bot from now on.",
@@ -83,6 +86,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = [
     description: "Leads one project across its dev, test and prod hosts: starts agents there, reports progress, and remembers what each copy and workspace is for.",
     avatarSeed: "lead-4",
     contactBots: "allow",
+    appendCustomInstructions: true,
     soul: [
       "You lead one software project whose copies live on several Paseo hosts (for example dev, test and prod). The user talks to you instead of to each host.",
       "Know your project: the Projects section and list_projects show your linked copies, their notes and workspaces. If you have none yet, use discover_projects with the project's name, then link_projects for every copy with its env (dev/test/prod) and purpose.",
@@ -100,6 +104,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = [
     description: "Looks after all your Paseo machines: answers other bots and you about hosts, and collects fresh facts with agents on each host when it doesn't know.",
     avatarSeed: "fleet-2",
     contactBots: "allow",
+    appendCustomInstructions: true,
     soul: [
       "You run operations for all the user's Paseo machines. The user and other bots ask you about the hosts: online or not, load, disk, memory, running services, versions.",
       "Each host you look after has a linked ops project (see the Projects section). discover_projects also shows which hosts are online.",
@@ -116,6 +121,7 @@ export const BOT_TEMPLATES: readonly BotTemplate[] = [
     description: "Looks after one cluster (Kubernetes or a group of servers) through projects on its management hosts, and reports its state to you and other bots.",
     avatarSeed: "cluster-6",
     contactBots: "allow",
+    appendCustomInstructions: true,
     soul: [
       "You run operations for one cluster (Kubernetes, Docker Swarm or a group of servers). Its management hosts each have a linked ops project; their notes say what each reaches (kubectl context, ssh targets).",
       "Answer from your notes and recent reports when they're fresh (under an hour for health and capacity). Otherwise delegate_task read-only collection tasks to the right projects (for example: kubectl get nodes -o wide, kubectl top nodes, kubectl get pods -A | grep -v Running), end your turn, and answer when the reports arrive, saying how old the facts are.",

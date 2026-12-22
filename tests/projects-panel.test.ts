@@ -80,6 +80,7 @@ describe("project panel RPCs", () => {
   it("edits a link only for bots on this host, and saves limits and provider into the link's defaults", async () => {
     const remote = makeBot({ hostId: "other-host" });
     const calls = handlers([], vi.fn(), remote);
+    await expect(calls.get(projectsListRpc.name)!(projectsListRpc.input.parse({ botId: link.botId }))).rejects.toThrow("bots on this host");
     await expect(calls.get(projectsUpdateRpc.name)!(projectsUpdateRpc.input.parse({ id: link.id, patch: { env: "dev" }, expected: { env: "" } }))).rejects.toThrow("bots on this host");
     await expect(calls.get(projectsVerifyRpc.name)!(projectsVerifyRpc.input.parse({ id: link.id }))).rejects.toThrow("bots on this host");
     const update = handlers().get(projectsUpdateRpc.name)!;
@@ -87,6 +88,28 @@ describe("project panel RPCs", () => {
     expect(saved).toMatchObject({ maxConcurrentAgents: 2, defaults: { provider: "codex", model: null } });
     // The opening provider must match what's saved now.
     await expect(update(projectsUpdateRpc.input.parse({ id: link.id, patch: { provider: "claude" }, expected: { provider: "codex" } }))).rejects.toThrow(/provider.*changed/i);
+  });
+
+  it("saves default workspace and workspace notes with optimistic locking", async () => {
+    const withWs = ProjectLinkSchema.parse({
+      ...link,
+      workspaces: [{ id: "ws-1", name: "main", directory: "/repo", branch: "main", notes: "old note", archived: false, firstSeenAt: NOW, lastSeenAt: NOW }],
+    });
+    const calls = handlers([], vi.fn(), makeBot(), {
+      links: { forBot: () => [withWs], get: () => withWs, update: (_id: string, patch: (current: ProjectLink) => Partial<ProjectLink>) => ({ ...withWs, ...patch(withWs) }) },
+    });
+    const update = calls.get(projectsUpdateRpc.name)!;
+    const saved = await update(projectsUpdateRpc.input.parse({
+      id: withWs.id,
+      patch: { defaultWorkspaceId: "ws-1", workspaceNotes: { "ws-1": "build here" } },
+      expected: { defaultWorkspaceId: null, workspaceNotes: { "ws-1": "old note" } },
+    }));
+    expect(saved).toMatchObject({ defaultWorkspaceId: "ws-1", workspaces: [expect.objectContaining({ id: "ws-1", notes: "build here" })] });
+    await expect(update(projectsUpdateRpc.input.parse({
+      id: withWs.id,
+      patch: { workspaceNotes: { "ws-1": "new" } },
+      expected: { workspaceNotes: { "ws-1": "stale" } },
+    }))).rejects.toThrow(/workspaceNotes.*changed/i);
   });
 
   it("links from the panel with the user's authority to grant", async () => {

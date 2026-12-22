@@ -31,6 +31,10 @@ export class RemoteError extends Error {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+export function isTransientRemoteError(kind: RemoteErrorKind): boolean {
+  return kind === "outcome_unknown" || kind === "transport" || kind === "host_offline" || kind === "local_disconnected";
+}
+
 export function classifyRemoteError(error: unknown): RemoteErrorKind {
   if (error instanceof RemoteError && error.code === "HOST_OFFLINE") return "host_offline";
   const text = message(error);

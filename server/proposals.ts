@@ -1,19 +1,19 @@
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { BOT_LABEL } from "../shared/bot";
 import { ProposalSchema, type Proposal, type ProposalDecision } from "../shared/proposals";
 import { parseSkillFrontmatter } from "../shared/skills";
 import { pluginDataPath } from "./bot-home";
+import { deliverToIdleBotChat } from "./chat-delivery";
+import { DocumentStore, readJsonDocument, writeJsonDocument } from "./document-store";
 import type { BotsHost } from "./host";
 import { librarySkillPath, sha256, writeSkill } from "./library";
-import { atomicWrite, missingFile } from "./files";
 
 // Proposals wait in one file until the user saves or dismisses their card.
 // Only delivered decisions can be retired; pending applications and deliveries survive.
 
 const KEEP = 200;
+const MAX_PROPOSALS_BYTES = 16 * 1024 * 1024;
 
 type NewProposal = Pick<Proposal, "botId" | "agentId" | "kind" | "data">;
 
@@ -21,28 +21,44 @@ function storePath(): string {
   return join(pluginDataPath(), "proposals.json");
 }
 
-async function load(): Promise<Proposal[]> {
-  try {
-    const saved = JSON.parse(await readFile(storePath(), "utf8")) as { proposals?: unknown };
-    return ProposalSchema.array().parse(saved.proposals);
-  } catch (error) {
-    if (missingFile(error)) return [];
-    throw new Error("Couldn't read saved proposals. The existing file was kept intact.", { cause: error });
+const stores = new Map<string, DocumentStore<{ proposals: Proposal[] }>>();
+
+function proposalStore(): DocumentStore<{ proposals: Proposal[] }> {
+  const path = storePath();
+  let store = stores.get(path);
+  if (!store) {
+    store = new DocumentStore(
+      () => readJsonDocument(
+        path,
+        MAX_PROPOSALS_BYTES,
+        () => ({ proposals: [] }),
+        (raw) => {
+          try {
+            const saved = raw as { proposals?: unknown };
+            return { proposals: ProposalSchema.array().parse(saved.proposals) };
+          } catch (error) {
+            throw new Error("Couldn't read saved proposals. The existing file was kept intact.", { cause: error });
+          }
+        },
+      ),
+      (doc) => writeJsonDocument(path, doc),
+    );
+    stores.set(path, store);
   }
+  return store;
 }
 
-let queue: Promise<unknown> = Promise.resolve();
+async function load(): Promise<Proposal[]> {
+  return (await proposalStore().read()).proposals;
+}
 
-/** One read-modify-write at a time. */
+/** One read-modify-write at a time, backed by the shared DocumentStore seam. */
 function update<T>(change: (proposals: Proposal[]) => { proposals: Proposal[]; result: T } | Promise<{ proposals: Proposal[]; result: T }>): Promise<T> {
-  const run = async () => {
-    const { proposals, result } = await change(await load());
-    await atomicWrite(storePath(), JSON.stringify({ proposals }, null, 2));
+  return proposalStore().change(async (doc) => {
+    const { proposals, result } = await change(doc.proposals);
+    doc.proposals = proposals;
     return result;
-  };
-  const next = queue.then(run);
-  queue = next.catch(() => {});
-  return next;
+  });
 }
 
 export function createProposal(input: NewProposal): Promise<Proposal> {
@@ -115,25 +131,30 @@ function completeProposal(id: string, status: ProposalDecision, host: BotsHost, 
     let error: string | null = null;
     let waiting = false;
     let unavailable = false;
+    let outcome;
     try {
-      const agent = host.requirePaseo().agents.ref(proposal.agentId);
-      const snapshot = await agent.refresh();
-      if (stopped?.()) return proposal;
-      if (!snapshot || snapshot.agent.labels?.[BOT_LABEL] !== proposal.botId) {
-        unavailable = true;
-        throw new Error("The proposing chat is no longer available. The decision was saved.");
-      }
-      if (snapshot.agent.archivedAt) throw new Error("The proposing chat is archived. Restore it before retrying the notification.");
-      waiting = snapshot.agent.status === "running" || snapshot.agent.status === "initializing" || !!snapshot.agent.activeTurn || !!snapshot.agent.pendingPermissions?.length;
-      // On providers without steering, Paseo can replace an active turn. Wait instead;
-      // the public SDK has no atomic "send only if idle" operation.
-      if (!waiting) await agent.send(proposal.notification.text, { messageId: `bots-proposal-${proposal.id}`, activeTurnBehavior: "steer" });
+      outcome = await deliverToIdleBotChat(host.requirePaseo(), {
+        agentId: proposal.agentId,
+        botId: proposal.botId,
+        text: proposal.notification.text,
+        messageId: `bots-proposal-${proposal.id}`,
+        stopped,
+      });
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      const code = (cause as { code?: string } | null)?.code;
-      error = code === "agent_request_outcome_unknown" || message.includes("agent_request_outcome_unknown")
+      outcome = { kind: "error" as const, outcomeUnknown: false, message: cause instanceof Error ? cause.message : String(cause) };
+    }
+    if (outcome.kind === "stopped") return proposal;
+    if (outcome.kind === "unavailable") {
+      unavailable = true;
+      error = "The proposing chat is no longer available. The decision was saved.";
+    } else if (outcome.kind === "archived") {
+      error = "The proposing chat is archived. Restore it before retrying the notification.";
+    } else if (outcome.kind === "waiting") {
+      waiting = true;
+    } else if (outcome.kind === "error") {
+      error = outcome.outcomeUnknown
         ? "Paseo received the decision, but delivery could not be confirmed. Check the chat before taking further action."
-        : message.slice(0, 2000);
+        : outcome.message.slice(0, 2000);
     }
     proposal = await update((proposals) => {
       const current = proposals.find((entry) => entry.id === id)!;

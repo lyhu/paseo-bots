@@ -1,16 +1,12 @@
-import { posix } from "node:path";
-import { isGitHubHost, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import { z } from "zod";
 import { foldText, redactSecrets } from "../../shared/activity";
 import { isBotActive, isBotLocal, type Bot } from "../../shared/bot";
 import { LINK_ACTIONS, countedNames, isActiveDispatch, linkLabel, type Dispatch, type ProjectLink } from "../../shared/projects";
-import { bestGroup, byIdOrName, candidateRef, findHostWorkspace, groupCandidates, readHostProjects, resolveHost, visibleWorkspaces, workspaceName } from "../remote/discovery";
-import { checkDispatch, describeDispatch, messageDispatch, resolveLink, startDispatch, stopDispatch, type DispatchTarget } from "../remote/dispatch";
-import { sha } from "../remote/states";
+import { bestGroup, byIdOrName, candidateRef, groupCandidates } from "../remote/discovery";
+import { describeDispatch, type DispatchTarget } from "../remote/dispatch";
 import { RemoteError } from "../remote/hosts";
-import { guardDefaults, type RemoteServices } from "../remote/index";
+import type { RemoteServices } from "../remote/index";
 import { activityLine } from "../remote/memory";
-import { capWorkspaces } from "../remote/observer";
 import { defineTool, type ToolCaller } from "./mcp";
 
 // Project tools: a bot leads a project whose copies live on several Paseo hosts.
@@ -109,8 +105,7 @@ export const projectActivity = defineTool({
   available: local,
   async run({ project, limit = 30 }, caller) {
     const remote = services(caller);
-    const links = await remote.links.forBot(caller.bot.id);
-    const link = project ? resolveLink(links, project) : null;
+    const link = project ? await remote.resolveBotLink(caller.bot.id, project) : null;
     const entries = (await remote.activity.forBot(caller.bot.id, 500)).filter((entry) => !link || entry.linkId === link.id).slice(-limit).reverse();
     if (entries.length === 0) return "No project activity recorded yet.";
     const now = new Date();
@@ -174,7 +169,7 @@ export const unlinkProject = defineTool({
   async run({ project, force = false, bot: ref }, caller) {
     const target = await subject(caller, ref);
     const remote = services(caller);
-    const link = resolveLink(await remote.links.forBot(target.id), project);
+    const link = await remote.resolveBotLink(target.id, project);
     await remote.unlink(target, link.id, force, { canGrant: fleetAdmin(caller) });
     return `Unlinked ${linkLabel(link)} (${link.id}). Its notes were removed with it.`;
   },
@@ -198,56 +193,28 @@ export const updateProjectNotes = defineTool({
   }),
   available: local,
   async run(args, caller) {
-    const remote = services(caller);
-    const link = resolveLink(await remote.links.forBot(caller.bot.id), args.project);
-    const limits = { ...(args.max_agents ? { maxConcurrentAgents: args.max_agents } : {}), defaults: { ...(args.provider !== undefined ? { provider: args.provider } : {}), ...(args.model !== undefined ? { model: args.model } : {}) } };
-    const findWorkspace = (ref: string) => {
-      const found = byIdOrName(link.workspaces, ref, (workspace) => [workspace.name]);
-      if (!found) throw new RemoteError("NO_WORKSPACE", `No workspace "${ref}" known in ${linkLabel(link)}: ${link.workspaces.map((workspace) => workspace.name).join(", ") || "none yet"}.`);
-      return found;
-    };
-    const workspace = args.workspace ? findWorkspace(args.workspace) : null;
-    const defaultWorkspace = args.default_workspace ? findWorkspace(args.default_workspace) : null;
-    if (args.workspace_notes !== undefined && !workspace) throw new RemoteError("INVALID", "Name the workspace whose notes to set.");
-    const updated = await remote.links.update(link.id, (current) => {
-      // Checked against the link inside the write, so the user's latest panel values are what count.
-      if (!fleetAdmin(caller)) guardDefaults(current, limits);
-      let notes = args.notes ?? current.notes;
-      if (args.append_notes?.trim()) notes = `${notes ? `${notes}\n` : ""}- ${args.append_notes.trim()}`.slice(-6000);
-      return {
-        ...(args.purpose !== undefined ? { purpose: args.purpose } : {}),
-        notes,
-        ...(args.env !== undefined ? { env: args.env.trim() } : {}),
-        ...(defaultWorkspace ? { defaultWorkspaceId: defaultWorkspace.id } : {}),
-        ...(args.provider !== undefined || args.model !== undefined ? { defaults: { ...current.defaults, ...(args.provider !== undefined ? { provider: args.provider || null } : {}), ...(args.model !== undefined ? { model: args.model || null } : {}) } } : {}),
-        ...(args.max_agents ? { maxConcurrentAgents: args.max_agents } : {}),
-        ...(workspace && args.workspace_notes !== undefined ? { workspaces: current.workspaces.map((entry) => (entry.id === workspace.id ? { ...entry, notes: args.workspace_notes! } : entry)) } : {}),
-      };
-    });
-    if (!updated) throw new RemoteError("NOT_LINKED", "The link was removed before the notes could be saved.");
-    remote.touch(caller.bot.id);
-    return `Saved notes for ${linkLabel(updated)}${workspace ? ` (workspace ${workspace.name})` : ""}. They're in project memory and in your next chats.`;
+    const { updated, workspaceName } = await services(caller).updateLinkNotes(
+      caller.bot,
+      {
+        project: args.project,
+        purpose: args.purpose,
+        notes: args.notes,
+        appendNotes: args.append_notes,
+        env: args.env,
+        workspace: args.workspace,
+        workspaceNotes: args.workspace_notes,
+        defaultWorkspace: args.default_workspace,
+        provider: args.provider,
+        model: args.model,
+        maxAgents: args.max_agents,
+      },
+      { canGrant: fleetAdmin(caller) },
+    );
+    return `Saved notes for ${linkLabel(updated)}${workspaceName ? ` (workspace ${workspaceName})` : ""}. They're in project memory and in your next chats.`;
   },
 });
 
 // ---------------------------------------------------------------- agents
-
-async function hostTarget(caller: ToolCaller, remote: RemoteServices, hostRef: string, workspaceRef: string | undefined): Promise<DispatchTarget> {
-  if (caller.bot.fleetAdmin !== true) throw new RemoteError("NOT_ALLOWED", "Only a fleet admin can start agents outside linked projects. Pass project instead.");
-  const entry = resolveHost(await remote.hosts.list(), hostRef);
-  if (!workspaceRef?.trim()) throw new RemoteError("INVALID", "Name the workspace (id or name) on that host.");
-  const { workspace, known } = await remote.hosts.use(entry.serverId, async (api) => {
-    const all = await visibleWorkspaces(api);
-    return { workspace: findHostWorkspace(all, workspaceRef), known: all };
-  });
-  if (!workspace) {
-    const listed = known.slice(0, 20).map((item) => `${workspaceName(item)} (${item.workspaceDirectory ?? "?"}, id ${item.id})`).join("; ");
-    throw new RemoteError("NO_WORKSPACE", `No workspace "${workspaceRef}" on ${entry.label}. Workspaces there: ${listed || "none"}${known.length > 20 ? "; …" : ""}.`);
-  }
-  const name = workspace.title || workspace.name || workspace.id;
-  const link = (await remote.links.forBot(caller.bot.id)).find((link) => link.serverId === entry.serverId && link.projectId === workspace.projectId) ?? null;
-  return { link, serverId: entry.serverId, hostLabel: entry.label, projectName: link?.projectName ?? workspace.projectDisplayName ?? name, env: link?.env ?? "", workspace: { id: workspace.id, name }, maxConcurrent: link?.maxConcurrentAgents ?? 4 };
-}
 
 export const delegateTask = defineTool({
   name: "delegate_task",
@@ -269,13 +236,13 @@ export const delegateTask = defineTool({
     const remote = services(caller);
     let target: DispatchTarget;
     if (args.host !== undefined && args.project !== undefined) throw new RemoteError("INVALID", "Use either host with workspace or a linked project.");
-    if (args.host !== undefined) target = await hostTarget(caller, remote, args.host, args.workspace);
+    if (args.host !== undefined) target = await remote.resolveHostTarget(caller.bot, args.host, args.workspace);
     else {
-      const link = resolveLink(await remote.links.forBot(caller.bot.id), args.project);
+      const link = await remote.resolveBotLink(caller.bot.id, args.project);
       target = { link, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, maxConcurrent: link.maxConcurrentAgents };
     }
     if (target.link && !target.link.allow.includes("dispatch")) throw new RemoteError("NOT_ALLOWED", `${linkLabel(target.link)} doesn't allow starting agents. The user can allow it in the bot's Projects settings.`);
-    const result = await startDispatch(remote, { bot: caller.bot, chatId: caller.agentId }, target, {
+    const result = await remote.delegate({ bot: caller.bot, chatId: caller.agentId }, target, {
       task: args.task,
       wait: args.wait ?? false,
       ...(args.workspace && !args.host ? { workspace: args.workspace } : {}),
@@ -311,7 +278,7 @@ export const messageAgent = defineTool({
   }),
   available: local,
   async run({ agent, message, request_key }, caller) {
-    const row = await messageDispatch(services(caller), caller.bot, agent, message, request_key);
+    const row = await services(caller).messageAgent(caller.bot, agent, message, request_key);
     return `Sent. Reports for ${row.projectName}@${row.env || row.hostLabel} go to ${row.chatId === caller.agentId ? "this chat" : `the original chat (${row.chatId})`}.\n${dispatchJson(row)}`;
   },
 });
@@ -322,7 +289,7 @@ export const checkAgent = defineTool({
   input: z.object({ agent: z.string().min(1).max(100), wait: z.boolean().optional() }),
   available: local,
   async run({ agent, wait = false }, caller) {
-    const { row, reply, stale } = await checkDispatch(services(caller), caller.bot, agent, wait, caller.agentId);
+    const { row, reply, stale } = await services(caller).checkAgent(caller.bot, agent, wait, caller.agentId);
     const head = `${row.projectName}@${row.env || row.hostLabel} · "${row.title}" · ${row.state}${stale ? " (host unreachable; last known state)" : ""}${row.pendingPermission ? ` · waiting for approval: ${row.pendingPermission.title}` : ""}${row.stateReason && row.state !== "done" ? ` · ${row.stateReason}` : ""}`;
     const label = row.state !== "done" && reply && reply === row.lastReply ? `Previous reply (turn ${row.turns})` : "Latest reply";
     const result = row.wake ? "Still waiting for follow-up to start." : `${label}:\n${clipReply(reply)}`;
@@ -337,7 +304,7 @@ export const listMyAgents = defineTool({
   available: local,
   async run({ project, include_finished = false }, caller) {
     const remote = services(caller);
-    const link = project ? resolveLink(await remote.links.forBot(caller.bot.id), project) : null;
+    const link = project ? await remote.resolveBotLink(caller.bot.id, project) : null;
     const day = Date.now() - 24 * 3_600_000;
     const rows = (await remote.dispatches.all()).filter((row) => row.botId === caller.bot.id && (!link || row.linkId === link.id) && (include_finished || isActiveDispatch(row.state) || Date.parse(row.updatedAt) > day));
     if (rows.length === 0) return "No agents.";
@@ -352,27 +319,10 @@ export const stopAgent = defineTool({
   input: z.object({ agent: z.string().min(1).max(100), archive: z.boolean().optional() }),
   available: local,
   async run({ agent, archive = false }, caller) {
-    const row = await stopDispatch(services(caller), caller.bot, agent, archive);
+    const row = await services(caller).stopAgent(caller.bot, agent, archive);
     return `Stopped ${row.id} in ${row.projectName}@${row.env || row.hostLabel}${archive ? " and archived it" : ""}. No more reports will come from it.`;
   },
 });
-
-// Serialize branch lookup + creation across bots sharing a host and project.
-interface BranchWrite { done: Promise<void>; workspaceId?: string }
-const branchWrites = new Map<string, BranchWrite>();
-
-async function onBranch(key: string, work: (batch: BranchWrite) => Promise<string>): Promise<string> {
-  const batch = branchWrites.get(key) ?? { done: Promise.resolve() };
-  const result = batch.done.then(() => work(batch));
-  const done = result.then(() => {}, () => {});
-  batch.done = done;
-  branchWrites.set(key, batch);
-  try {
-    return await result;
-  } finally {
-    if (batch.done === done) branchWrites.delete(key);
-  }
-}
 
 export const createWorkspace = defineTool({
   name: "create_workspace",
@@ -387,61 +337,8 @@ export const createWorkspace = defineTool({
   }),
   available: local,
   async run({ bot, project, title, branch, base, purpose }, caller) {
-    const remote = services(caller);
     const target = await subject(caller, bot);
-    const link = resolveLink(await remote.links.forBot(target.id), project);
-    branch = branch?.trim();
-    const create = async (batch?: BranchWrite) => {
-      const currentLink = await remote.links.get(link.id);
-      if (!currentLink) throw new RemoteError("NOT_LINKED", "The project was unlinked.");
-      if (!currentLink.allow.includes("manage")) throw new RemoteError("NOT_ALLOWED", `${linkLabel(link)} doesn't allow creating workspaces.`);
-      if (!link.rootPath) throw new RemoteError("NO_WORKSPACE", `${linkLabel(link)} has no project folder.`);
-      if (branch) {
-        // Asking again for a branch that already has a workspace returns that workspace, instead of
-        // Paseo quietly cutting a renamed branch (hotfix-1) next to it.
-        const existing = await remote.hosts.use(link.serverId, async (api) => (await visibleWorkspaces(api, link.projectId)).find((workspace) => batch?.workspaceId ? workspace.id === batch.workspaceId : workspace.branch === branch));
-        if (batch?.workspaceId && !existing) throw new RemoteError("NO_WORKSPACE", "The concurrent creation returned a workspace that is no longer visible. Check the host before retrying.");
-        if (existing) {
-          const actual = existing.branch ?? branch;
-          const name = workspaceName(existing);
-          const now = new Date().toISOString();
-          const saved = await remote.links.update(link.id, (current) => {
-            const known = current.workspaces.find((workspace) => workspace.id === existing.id);
-            const refreshed = { id: existing.id, name, directory: existing.workspaceDirectory ?? null, branch: actual, notes: known?.notes || purpose || "", firstSeenAt: known?.firstSeenAt ?? now, lastSeenAt: now, archived: false };
-            return { workspaces: capWorkspaces([...current.workspaces.filter((workspace) => workspace.id !== existing.id), refreshed]) };
-          });
-          if (saved) remote.touch(target.id);
-          const note = !saved ? " The project was unlinked." : purpose && saved.workspaces.find((workspace) => workspace.id === existing.id)?.notes !== purpose ? " Existing notes kept. Use update_project_notes to change them." : "";
-          return `Workspace "${name}" [${existing.id}] in ${linkLabel(link)} is already on branch ${actual}; use it. No new workspace was created.${note}`;
-        }
-      }
-      const handle = await remote.hosts.use(link.serverId, (api) => api.workspaces.create({
-        ...(title ? { title } : {}),
-        source: branch
-          ? { kind: "worktree", cwd: link.rootPath!, projectId: link.projectId, action: "branch-off", branchName: branch, ...(base ? { refName: base } : {}) }
-          : { kind: "directory", path: link.rootPath!, projectId: link.projectId },
-      } as never));
-      // Paseo may have renamed the branch. Concurrent callers must reuse the returned id.
-      if (batch) batch.workspaceId = handle.id;
-      const snapshot = handle.current() ?? (await handle.refresh().catch(() => null));
-      const name = snapshot?.title || snapshot?.name || title || handle.id;
-      const now = new Date().toISOString();
-      // Paseo picks another branch name when the asked one already exists in git; say which one it used.
-      const actualBranch = snapshot?.branch ?? branch ?? null;
-      const renamed = branch && actualBranch && actualBranch !== branch ? ` (branch ${branch} already exists, so Paseo used ${actualBranch})` : "";
-      const created = `Created workspace "${name}" [${handle.id}] in ${linkLabel(link)}${actualBranch && branch ? ` on branch ${actualBranch}` : ""}${renamed}.`;
-      try {
-        const updated = await remote.links.update(link.id, (current) => ({ workspaces: capWorkspaces([...current.workspaces.filter((workspace) => workspace.id !== handle.id), { id: handle.id, name, directory: snapshot?.workspaceDirectory ?? null, branch: snapshot?.branch ?? branch ?? null, notes: purpose ?? "", firstSeenAt: now, lastSeenAt: now, archived: false }]) }));
-        if (!updated) return `${created} The project was unlinked before notes could be saved.`;
-        // The observer shouldn't report the bot's own workspace as someone else's.
-        await remote.activity.change((state) => { const seen = state.seen[link.id]; if (seen && !seen.workspaces.includes(handle.id)) seen.workspaces.push(handle.id); });
-        await remote.record([{ botId: target.id, linkId: link.id, serverId: link.serverId, hostLabel: link.hostLabel, projectName: link.projectName, env: link.env, kind: "workspace_created", workspaceId: handle.id, workspaceName: name, agentId: null, source: "bot", title: `created workspace "${name}"${branch && actualBranch ? ` on branch ${actualBranch}` : ""}`, summary: foldText(redactSecrets(purpose ?? ""), 800), at: now }]);
-      } catch (error) {
-        return `${created} Local records may be incomplete: ${redactSecrets(String(error))}. Do not recreate it.`;
-      }
-      return created;
-    };
-    return branch ? onBranch(JSON.stringify([link.serverId, link.projectId, branch]), create) : create();
+    return services(caller).createWorkspace(target, { project, title, branch, base, purpose });
   },
 });
 
@@ -486,88 +383,21 @@ export const createProject = defineTool({
   }),
   available: fleetAdmin,
   async run(args, caller) {
-    const remote = services(caller);
-    if (!args.path.startsWith("/") || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(args.path)) throw new RemoteError("INVALID", "Give a single-line absolute folder path.");
-    args = { ...args, path: posix.resolve(args.path) };
-    if (args.clone_url && (args.clone_url.startsWith("-") || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(args.clone_url) || redactSecrets(args.clone_url) !== args.clone_url)) {
-      throw new RemoteError("INVALID", "Give a single-line repository URL without embedded credentials or command options.");
-    }
-    const entry = resolveHost(await remote.hosts.list(), args.host);
     const bot = args.link_to ? await subject(caller, args.link_to) : null;
-    const pathHash = sha(args.path);
-    const remoteHash = args.clone_url ? sha(cloneRemote(args.clone_url)) : null;
-    const forFolder = (row: Dispatch) => row.serverId === entry.serverId && row.setup?.pathHash === pathHash;
-    const busy = (row: Dispatch) => `Setup agent ${row.id} for ${args.path} is still working. No new agent was started. Its report goes to the original chat.`;
-    const pending = (await remote.dispatches.all()).find((row) => forFolder(row) && isActiveDispatch(row.state));
-    if (pending) return busy(pending);
-    let handle;
-    try {
-      // open() is idempotent: calling again (after a bootstrap, or to link it) returns the folder's workspace
-      // instead of adding another, and it fails with "Directory not found" when the folder is missing.
-      handle = await remote.hosts.use(entry.serverId, (api) => api.workspaces.open(args.path));
-    } catch (error) {
-      const text = error instanceof Error ? error.message : String(error);
-      if (!/directory_not_found|directory not found|does not exist or is not a directory/i.test(text)) throw error;
-      if (!args.bootstrap) throw new RemoteError("NO_FOLDER", `${args.path} doesn't exist on ${entry.label}. Call again with bootstrap: true (and clone_url to clone a repo) to create it with a setup agent.`);
-      // The setup agent runs in an existing workspace on that host (the commands use absolute paths). Plugins can't open
-      // projectless (managed) workspaces on other hosts, and opening the parent folder would register it as a project.
-      const setup = await remote.hosts.use(entry.serverId, async (api) => setupWorkspace((await readHostProjects(api, entry.self)).workspaces, args.path));
-      if (!setup) throw new RemoteError("NO_FOLDER", `${args.path} doesn't exist on ${entry.label}, and that host has no open workspace to run a setup agent in. Create the folder there (or open any project on it), then call create_project again.`);
-      const commands = [`$ mkdir -p '${args.path.replace(/'/g, "'\\''")}'`, ...(args.clone_url ? [`$ git clone '${args.clone_url.replace(/'/g, "'\\''")}' '${args.path.replace(/'/g, "'\\''")}'`] : [])];
-      const task = `Prepare a project folder on this machine. Run exactly these shell commands, then report whether they succeeded and list the folder's top-level files:\n${commands.join("\n")}`;
-      const result = await startDispatch(remote, { bot: caller.bot, chatId: caller.agentId }, { link: null, serverId: entry.serverId, hostLabel: entry.label, projectName: args.path.split("/").pop() || "setup", env: "", workspace: { id: setup.id, name: setup.name }, maxConcurrent: 4, purpose: "bootstrap", setup: { pathHash, remoteHash } }, { task, title: `Set up ${args.path}`, requestKey: `bootstrap:${entry.serverId}:${args.path}:${args.clone_url ?? ""}` });
-      const status = `Project setup agent dispatch ${result.row.id} for ${args.path} on ${entry.label}: ${result.row.state}.`;
-      const retried = result.retryOf ? ` The previous setup attempt (${result.retryOf.id}) ended ${result.retryOf.state} without creating the folder, so a new setup agent was started.` : "";
-      if (result.reused) return busy(result.row);
-      if (result.note === "AGENT_ID_UNSAVED") return `${status}${retried} Agent ${result.row.agentId} started, but saving its id failed. Do not resend. Wait for reconciliation.`;
-      if (result.note === "OUTCOME_UNKNOWN" || ["unknown", "pending"].includes(result.row.state)) return `${status}${retried} Creation is unconfirmed. Wait for reconciliation or use check_agent.`;
-      return `${status}${retried} After its report confirms success, call create_project again with the same host and path${args.link_to ? " and link_to" : ""}. If it fails, fix the cause (say, the clone URL) and call again: a new setup agent is started.`;
-    }
-    // mkdir can finish before clone. Re-read the claim after opening, before linking the folder.
-    const setups = (await remote.dispatches.all()).filter(forFolder);
-    const active = setups.find((row) => isActiveDispatch(row.state));
-    if (active) return busy(active);
-    const lastDoneSetup = [...setups].reverse().find((row) => row.state === "done");
-    const expected = remoteHash ?? lastDoneSetup?.setup?.remoteHash;
-    const snapshot = handle.current() ?? (await handle.refresh().catch(() => null));
-    const projectId = snapshot?.projectId ?? handle.projectId;
-    if (expected) {
-      const project = await remote.hosts.use(entry.serverId, async (api) => (await api.projects.list()).projects.find((item) => item.projectId === projectId));
-      if (!project?.projectRootPath?.startsWith("/") || posix.resolve(project.projectRootPath) !== args.path || !project.projectKey?.startsWith("remote:") || sha(project.projectKey.slice(7)) !== expected) {
-        throw new RemoteError("CLONE_UNVERIFIED", "The folder opened, but its project root or Git remote does not confirm the requested clone. No link was added. Check the setup report and repository before retrying.");
-      }
-    }
-    const lines = [`Project ${snapshot?.projectDisplayName ?? args.path} on ${entry.label}${projectId ? ` (ref ${entry.serverId}:${projectId})` : ""} is open with workspace "${snapshot?.title || snapshot?.name || handle.id}".`];
-    if (bot && projectId) {
-      const result = await remote.link(bot, [{ ref: `${entry.serverId}:${projectId}`, ...(args.env ? { env: args.env } : {}), ...(args.purpose ? { purpose: args.purpose } : {}) }], { canGrant: fleetAdmin(caller) });
-      if (result.linked.length) lines.push(`Linked it to ${bot.name} as ${linkLabel(result.linked[0]!)}.`, ...result.errors);
-      else lines.push(`Couldn't link it to ${bot.name}: ${result.errors.join("; ")}`);
-    }
-    if (bot && !projectId) lines.push(`Could not link to ${bot.name}: no project id was returned.`);
-    return lines.join(" ");
+    return services(caller).createProject(
+      { bot: caller.bot, chatId: caller.agentId },
+      bot,
+      {
+        host: args.host,
+        path: args.path,
+        cloneUrl: args.clone_url,
+        bootstrap: args.bootstrap,
+        env: args.env,
+        purpose: args.purpose,
+      },
+      { canGrant: fleetAdmin(caller) },
+    );
   },
 });
-
-function cloneRemote(url: string): string {
-  const location = parseGitRemoteLocation(url);
-  if (!location) throw new RemoteError("INVALID", "Give an HTTP(S), SSH or scp-style repository URL recognized by Paseo.");
-  const host = location.port ? `${location.host}:${location.port}` : location.host;
-  return `${host}/${isGitHubHost(location.host) ? location.path.toLowerCase() : location.path}`;
-}
-
-/** The workspace to run a bootstrap agent in: the closest one above the target folder, else the most general (shortest path). */
-function setupWorkspace(workspaces: readonly { id: string; workspaceDirectory?: string | null; title?: string | null; name?: string | null }[], target: string): { id: string; name: string } | null {
-  const scored = workspaces
-    .filter((workspace) => workspace.workspaceDirectory)
-    .map((workspace) => {
-      const directory = workspace.workspaceDirectory!.replace(/\/+$/, "");
-      return { workspace, directory, above: target.startsWith(`${directory}/`) };
-    })
-    // Workspaces in the missing folder itself are stale (it was deleted): their agents can't start.
-    .filter(({ directory }) => directory !== target.replace(/\/+$/, "") && !directory.startsWith(`${target.replace(/\/+$/, "")}/`))
-    .sort((a, b) => Number(b.above) - Number(a.above) || (a.above ? b.directory.length - a.directory.length : a.directory.length - b.directory.length));
-  const best = scored[0];
-  return best ? { id: best.workspace.id, name: workspaceName(best.workspace) } : null;
-}
 
 export const PROJECT_TOOLS = [listProjects, discoverProjects, linkProjects, unlinkProject, updateProjectNotes, delegateTask, messageAgent, checkAgent, listMyAgents, stopAgent, createWorkspace, projectActivity, fleetOverview, createProject];

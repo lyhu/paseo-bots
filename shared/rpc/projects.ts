@@ -52,6 +52,8 @@ const LinkPatch = z.object({
   maxConcurrentAgents: z.number().int().min(1).max(8).optional(),
   provider: z.string().max(100).nullable().optional(),
   model: z.string().max(200).nullable().optional(),
+  defaultWorkspaceId: z.string().max(200).nullable().optional(),
+  workspaceNotes: z.record(z.string().max(200), z.string().max(1000)).optional(),
 });
 
 export const projectsUpdateRpc = defineRpc({

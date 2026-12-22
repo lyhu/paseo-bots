@@ -22,10 +22,7 @@ import type { ChatPaneProps, OutgoingMessage } from "../ChatPane";
 import { ChatAgentControls } from "./composer/ChatAgentControls";
 import { CommandMenu } from "./composer/CommandMenu";
 import { ContextMeter } from "./composer/ContextMeter";
-import { queueMessage, requeueFront, takeQueuedMessage, useDraftAttachmentPending, useDraftCreationPending, useDraftStore, useQueue, useQueuePaused } from "./composer/drafts";
-import { listenForDraftMutation, mutateDraft } from "./composer/draft-mutations";
-import { beginDraftAttachments, draftCreationGuard, isDraftAttachmentPending, isDraftCreationPending } from "./composer/draft-creation";
-import { setQueuePaused } from "./composer/queue-pause";
+import { queueMessage, requeueFront, setQueuePaused, takeQueuedMessage, useDraftAttachmentPending, useDraftCreationPending, useDraftStore, useQueue, useQueuePaused } from "./composer/drafts";
 import { useInputHeight } from "./composer/height";
 import {
   applyCommand,
@@ -201,7 +198,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
     else inputRef.current?.focus();
   };
 
-  useEffect(() => listenForDraftMutation(drafts, draftKey, {
+  useEffect(() => drafts.listenForMutation(draftKey, {
     isActive: () => mounted.current && surfaceIsVisible(outerRef.current),
     read: () => latest.current,
     apply: (next, focus) => {
@@ -216,10 +213,12 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
   // Desktop web focuses the composer when a chat opens (Paseo's MessageInputAutoFocus).
   useEffect(() => (desktopWeb ? focusWithRetries(() => domNode(inputRef.current)) : undefined), []);
 
+  const isCreatingDraft = () => agentId === null && drafts.isCreationPending(draftKey);
+
   // ------------------------------------------------------------ attachments
 
   const addFiles = async (files: FileHandle[]) => {
-    if (agentId === null && isDraftCreationPending(drafts, draftKey)) {
+    if (isCreatingDraft()) {
       if (files.length) toast.error(tr("Wait for the new chat to open before adding attachments."));
       return;
     }
@@ -235,7 +234,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
       accepted.push({ file, kind, mimeType, pendingId: newAttachmentId() });
     }
     if (accepted.length === 0) return;
-    const release = agentId === null ? beginDraftAttachments(drafts, draftKey) : () => {};
+    const release = agentId === null ? drafts.beginAttachments(draftKey) : () => {};
     setPending((current) => [...current, ...accepted.map((entry) => ({ id: entry.pendingId, name: entry.file.name }))]);
     try {
       for (const { file, kind, mimeType, pendingId } of accepted) {
@@ -248,7 +247,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
             const stored = await upload({ botId: bot.id, fileName: file.name, dataBase64: base64 });
             attachment = { kind, id: newAttachmentId(), name: file.name, mimeType, size: stored.size, path: stored.path };
           }
-          await mutateDraft(drafts, draftKey, (current) => ({ ...current, attachments: [...current.attachments, attachment] }));
+          await drafts.mutate(draftKey, (current) => ({ ...current, attachments: [...current.attachments, attachment] }));
         } catch (error) {
           toast.error(error instanceof Error ? error.message : tr("Failed to upload file"));
         } finally {
@@ -263,8 +262,8 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
 
   const pick = async (accept?: string) => {
     try {
-      if (agentId === null && isDraftCreationPending(drafts, draftKey)) return;
-      const stillCurrent = draftCreationGuard(drafts, draftKey);
+      if (isCreatingDraft()) return;
+      const stillCurrent = drafts.creationGuard(draftKey);
       const files = await pickFileHandles({ accept });
       if (agentId === null && files.length && !stillCurrent()) {
         toast.error(tr("The chat changed while choosing files. Add the attachment to the open thread."));
@@ -277,9 +276,9 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
   };
 
   const openAttachMenu = async () => {
-    if (agentId === null && isDraftCreationPending(drafts, draftKey)) return;
+    if (isCreatingDraft()) return;
     const anchor = await measureAnchor(attachRef);
-    if (!anchor || (agentId === null && isDraftCreationPending(drafts, draftKey))) return;
+    if (!anchor || isCreatingDraft()) return;
     // Paseo's order: Add image, Paste image (phones), issues/PRs, plugin sources, Upload file.
     // Plugins can't read the clipboard or open pickers on phones, so pasting text stands in there.
     const entries: MenuEntry[] = web
@@ -288,8 +287,8 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
           { label: tr("Upload file"), icon: "Paperclip", onSelect: () => void pick() },
         ]
       : [{ label: tr("Paste text"), icon: "ClipboardPaste", onSelect: () => {
-          if (agentId === null && isDraftCreationPending(drafts, draftKey)) return;
-          pasteGuard.current = draftCreationGuard(drafts, draftKey);
+          if (isCreatingDraft()) return;
+          pasteGuard.current = drafts.creationGuard(draftKey);
           setPasting(true);
         } }];
     menu.open({ anchor, align: "start", width: 220, title: tr("Add attachment"), entries });
@@ -305,7 +304,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
       label: tr("Drop files here"),
       background: colors.surface0,
       foreground: colors.foreground,
-      isEnabled: () => !loadingRef.current && !!host.api && (agentId !== null || !isDraftCreationPending(drafts, draftKey)),
+      isEnabled: () => !loadingRef.current && !!host.api && !isCreatingDraft(),
       onFiles: (files) => void addFilesRef.current(files),
     });
   }, [colors.surface0, colors.foreground, host.api]);
@@ -319,7 +318,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
 
   // composer/submit.ts: clear at once so typing can continue, put everything back on failure.
   const send = async () => {
-    if (agentId === null && (isDraftCreationPending(drafts, draftKey) || isDraftAttachmentPending(drafts, draftKey))) return;
+    if (isCreatingDraft() || (agentId === null && drafts.isAttachmentPending(draftKey))) return;
     const message = { text: text.trim(), attachments };
     if ((!message.text && message.attachments.length === 0) || !host.api) return;
     updateText("");
@@ -333,7 +332,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
       // Give the agent a moment to report the new turn before any queued message drains.
       if (agentId && mounted.current) setDrain((current) => (current === "idle" ? "awaiting" : current));
     } catch (error) {
-      try { await mutateDraft(drafts, draftKey, (current) => restoreFailedSend(message, current)); }
+      try { await drafts.mutate(draftKey, (current) => restoreFailedSend(message, current)); }
       catch (recoveryError) { toast.error(errorText(recoveryError)); }
       if (mounted.current && surfaceIsVisible(outerRef.current)) setSendError(errorMessage(error));
       else toast.error(errorMessage(error));
@@ -618,7 +617,7 @@ function ChatComposer({ colors, bot, host, agentId, running, layout, keyboardOpe
           colors={colors}
           onClose={() => setPasting(false)}
           onAttach={(pasted, title) => {
-            if (agentId === null && (!pasteGuard.current?.() || isDraftCreationPending(drafts, draftKey))) {
+            if (agentId === null && (!pasteGuard.current?.() || isCreatingDraft())) {
               toast.error(tr("The chat changed while adding text. Add the attachment to the open thread."));
               return;
             }

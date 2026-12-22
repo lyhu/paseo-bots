@@ -1,10 +1,9 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { isDeepStrictEqual } from "node:util";
 import { isBotLocal } from "../../shared/bot";
-import { isActiveDispatch } from "../../shared/projects";
 import { projectsDiscoverRpc, projectsLinkRpc, projectsListRpc, projectsUnlinkRpc, projectsUpdateRpc, projectsVerifyRpc } from "../../shared/rpc";
 import type { BotsHost } from "../host";
 import { candidateRef, groupCandidates } from "../remote/discovery";
+import { listBotProjectsView, updateLinkFromPanelOperation } from "../remote/operations";
 import type { Attach } from "./types";
 
 export interface ProjectsRegistrationDeps {
@@ -22,13 +21,9 @@ export function registerProjects(server: PluginServerContext, { host, attach }: 
 
   server.handle(projectsListRpc, async ({ botId }, context) => {
     attach(context);
+    await localBot(botId);
     const remote = host.requireRemote();
-    const [links, dispatches, activity] = await Promise.all([remote.links.forBot(botId), remote.dispatches.all(), remote.activity.forBot(botId, 60)]);
-    const rows = dispatches.filter((row) => row.botId === botId).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-    const visible = rows
-      .filter((row, index) => index >= rows.length - 50 || isActiveDispatch(row.state) || row.notices.some((notice) => notice.orphaned))
-      .map((row) => ({ ...row, notices: row.notices.filter((notice, index) => notice.orphaned || index >= row.notices.length - 3) }));
-    return { links, dispatches: visible, activity: activity.reverse() };
+    return typeof remote.listBotProjects === "function" ? remote.listBotProjects(botId) : listBotProjectsView(remote, botId);
   });
 
   server.handle(projectsDiscoverRpc, async ({ query }, context) => {
@@ -55,22 +50,9 @@ export function registerProjects(server: PluginServerContext, { host, attach }: 
     const link = await remote.links.get(id);
     if (!link) throw new Error("That project link no longer exists.");
     await localBot(link.botId);
-    const updated = await remote.links.update(id, (current) => {
-      // Observation changes updatedAt and workspace data even while the edited fields stay the same.
-      const values = { ...current, ...current.defaults };
-      for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
-        if (!isDeepStrictEqual(values[key], expected[key])) throw new Error(`Project ${key} changed. Reopen the project to review the latest values before saving.`);
-      }
-      const { provider, model, ...fields } = patch;
-      if (fields.env !== undefined) fields.env = fields.env.trim();
-      const defaults = { ...current.defaults };
-      if (provider !== undefined) defaults.provider = provider || null;
-      if (model !== undefined) defaults.model = model || null;
-      return { ...fields, defaults };
-    });
-    if (!updated) throw new Error("That project link no longer exists.");
-    remote.touch(updated.botId);
-    return updated;
+    return typeof remote.updateLinkFromPanel === "function"
+      ? remote.updateLinkFromPanel(id, patch, expected)
+      : updateLinkFromPanelOperation(remote, id, patch, expected);
   });
 
   server.handle(projectsUnlinkRpc, async ({ id }, context) => {

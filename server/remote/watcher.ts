@@ -3,7 +3,7 @@ import { DISPATCH_LABEL, ORIGIN_LABEL, isActiveDispatch, type Activity, type Dis
 import { readChatReply } from "../chat-inspection";
 import type { BotsHost } from "../host";
 import type { PaseoApi } from "../paseo";
-import { classifyRemoteError, type RemoteHosts } from "./hosts";
+import { classifyRemoteError, isTransientRemoteError, type RemoteHosts } from "./hosts";
 import { canRecoverLost, nextState, recoverLost, reportable, withReport, type AgentView, type Observation } from "./states";
 import type { DispatchStore } from "./stores";
 
@@ -40,7 +40,7 @@ export async function waitForTurn(api: PaseoApi, agentId: string, waitMs: number
   const result = await api.agents.ref(agentId).waitForFinish(waitMs);
   if (result.status === "timeout") return null;
   const finalStatus = (result.final as AgentView | null)?.status;
-  if (result.status === "error" && result.error && finalStatus !== "error" && ["host_offline", "local_disconnected", "transport", "outcome_unknown"].includes(classifyRemoteError(new Error(result.error)))) throw new Error(result.error);
+  if (result.status === "error" && result.error && finalStatus !== "error" && isTransientRemoteError(classifyRemoteError(new Error(result.error)))) throw new Error(result.error);
   const reply = result.status === "idle" ? result.lastMessage ?? (await lastReply(api, agentId).catch(() => null)) : null;
   return { kind: "finished", status: result.status, reply, error: result.error, agent: (result.final as AgentView | null) ?? null };
 }

@@ -6,6 +6,20 @@ import { candidatesOf, discoverProjects, parseCandidateRef, readHostProjects, re
 import { RemoteError, RemoteHosts } from "./hosts";
 import { cleanProjectsTopic, logActivity, projectsPrompt, projectsTopic, writeProjectsTopic } from "./memory";
 import { ActivityObserver } from "./observer";
+import {
+  createProjectOperation,
+  createWorkspaceOperation,
+  listBotProjectsView,
+  resolveHostTargetOperation,
+  updateLinkFromPanelOperation,
+  updateLinkNotesOperation,
+  type BranchWrite,
+  type CreateProjectInput,
+  type CreateWorkspaceInput,
+  type PanelLinkPatch,
+  type UpdateNotesInput,
+} from "./operations";
+import { checkDispatch, messageDispatch, resolveLink, startDispatch, stopDispatch, type DelegateInput, type DelegateResult, type DispatchTarget, type Requester } from "./dispatch";
 import { ActivityStore, DispatchStore, LinkStore } from "./stores";
 import { RemoteWatcher, type WatcherOptions } from "./watcher";
 
@@ -59,6 +73,7 @@ export class RemoteServices {
   readonly watcher: RemoteWatcher;
   readonly observer: ActivityObserver;
   private readonly memoryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly branchWrites = new Map<string, BranchWrite>();
   private started = false;
   private unsubscribe?: () => void;
   private first?: ReturnType<typeof setTimeout>;
@@ -265,5 +280,57 @@ export class RemoteServices {
     } catch (error) {
       return this.links.update(linkId, () => ({ status: "offline", statusReason: error instanceof Error ? error.message : String(error), verifiedAt: now }));
     }
+  }
+
+  /** 面板视图聚合：返回指定 Bot 的关联、可见派发与最近活动。 */
+  listBotProjects(botId: string) {
+    return listBotProjectsView(this, botId);
+  }
+
+  /** 面板保存项目关联编辑（含字段级乐观锁与工作区笔记/默认工作区更新）。 */
+  updateLinkFromPanel(id: string, patch: PanelLinkPatch, expected: PanelLinkPatch): Promise<ProjectLink> {
+    return updateLinkFromPanelOperation(this, id, patch, expected);
+  }
+
+  /** 工具端更新项目/工作区笔记、用途、环境与默认设置。 */
+  updateLinkNotes(bot: Bot, input: UpdateNotesInput, options?: { canGrant?: boolean }) {
+    return updateLinkNotesOperation(this, bot, input, options);
+  }
+
+  /** 在已关联项目中创建工作区或 git worktree（同分支串行防重并同步 observer seen）。 */
+  createWorkspace(target: Bot, input: CreateWorkspaceInput): Promise<string> {
+    return createWorkspaceOperation(this, this.branchWrites, target, input);
+  }
+
+  /** 在指定主机打开/初始化项目目录，可选关联给指定 Bot。 */
+  createProject(requester: Requester, linkToBot: Bot | null, input: CreateProjectInput, options?: { canGrant?: boolean }): Promise<string> {
+    return createProjectOperation(this, requester, linkToBot, input, options);
+  }
+
+  /** 按主机与工作区定位机群管理员派发目标。 */
+  resolveHostTarget(bot: Bot, hostRef: string, workspaceRef: string | undefined): Promise<DispatchTarget> {
+    return resolveHostTargetOperation(this, bot, hostRef, workspaceRef);
+  }
+
+  /** 按引用查找某个 Bot 的项目关联。 */
+  async resolveBotLink(botId: string, ref: string | undefined): Promise<ProjectLink> {
+    return resolveLink(await this.links.forBot(botId), ref);
+  }
+
+  /** 在目标项目/工作区启动远端 Agent。 */
+  delegate(requester: Requester, target: DispatchTarget, input: DelegateInput): Promise<DelegateResult> {
+    return startDispatch(this, requester, target, input);
+  }
+
+  messageAgent(bot: Bot, ref: string, text: string, requestKey?: string) {
+    return messageDispatch(this, bot, ref, text, requestKey);
+  }
+
+  checkAgent(bot: Bot, ref: string, wait: boolean, chatId?: string) {
+    return checkDispatch(this, bot, ref, wait, chatId);
+  }
+
+  stopAgent(bot: Bot, ref: string, archive: boolean) {
+    return stopDispatch(this, bot, ref, archive);
   }
 }

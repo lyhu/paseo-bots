@@ -57,11 +57,37 @@ export function clearSentAttachments(): void {
 
 // Queued messages live for the session, per chat, like Paseo's session-store queue.
 const queues = new Map<string, QueuedMessage[]>();
+const pausedQueues = new Set<string>();
 const listeners = new Set<() => void>();
+const pauseListeners = new Set<() => void>();
 const EMPTY_QUEUE: QueuedMessage[] = [];
 
 function emitQueue(): void {
   for (const listener of listeners) listener();
+}
+
+function emitQueuePause(): void {
+  for (const listener of pauseListeners) listener();
+}
+
+export function isQueuePaused(key: string): boolean {
+  return pausedQueues.has(key);
+}
+
+export function setQueuePaused(key: string, value: boolean): void {
+  if (pausedQueues.has(key) === value) return;
+  if (value) pausedQueues.add(key);
+  else pausedQueues.delete(key);
+  emitQueuePause();
+}
+
+export function subscribeQueuePause(listener: () => void): () => void {
+  pauseListeners.add(listener);
+  return () => { pauseListeners.delete(listener); };
+}
+
+export function useQueuePaused(key: string): boolean {
+  return useSyncExternalStore(subscribeQueuePause, () => isQueuePaused(key), () => isQueuePaused(key));
 }
 
 function subscribeQueue(listener: () => void): () => void {
@@ -98,10 +124,12 @@ export function readQueued(key: string): QueuedMessage[] {
   return readQueue(key);
 }
 
-/** Test hook: drops every queued message. */
+/** Test hook: drops every queued message and pause flag. */
 export function clearQueues(): void {
   queues.clear();
+  pausedQueues.clear();
   emitQueue();
+  emitQueuePause();
 }
 
 /** React binding for the queue (`useSyncExternalStore`); the queue itself is plain state. */

@@ -277,35 +277,40 @@ export class Tasks {
    * grows past its cap. Anything over the cap that cannot be evicted is an
    * error, never a silent truncation.
    */
-  private trim(state: State): void {
-    if (state.tasks.length > MAX_TASKS) {
-      const removable = state.tasks
-        .filter((task) => isTerminalTask(task.status))
-        .sort((left, right) => Date.parse(left.updatedAt) - Date.parse(right.updatedAt));
-      while (state.tasks.length > MAX_TASKS && removable.length > 0) {
-        const victim = removable.shift()!;
-        const index = state.tasks.indexOf(victim);
-        if (index >= 0) state.tasks.splice(index, 1);
-      }
-      if (state.tasks.length > MAX_TASKS) throw new Error(`The task store is full (${MAX_TASKS} tasks). Finish or cancel a task before creating another.`);
+  private evictOldest<T>(items: T[], max: number, canEvict: (item: T) => boolean, timestamp: (item: T) => string, overflowMessage: string): void {
+    if (items.length <= max) return;
+    const removable = items
+      .filter(canEvict)
+      .sort((left, right) => Date.parse(timestamp(left)) - Date.parse(timestamp(right)));
+    while (items.length > max && removable.length > 0) {
+      const victim = removable.shift()!;
+      const index = items.indexOf(victim);
+      if (index >= 0) items.splice(index, 1);
     }
+    if (items.length > max) throw new Error(overflowMessage);
+  }
+
+  private trim(state: State): void {
+    this.evictOldest(
+      state.tasks,
+      MAX_TASKS,
+      (task) => isTerminalTask(task.status),
+      (task) => task.updatedAt,
+      `The task store is full (${MAX_TASKS} tasks). Finish or cancel a task before creating another.`,
+    );
     for (const task of state.tasks) {
       if (task.attempts.length > task.maxAttempts) throw new Error(`Task ${task.taskId} has more attempts than its limit (${task.maxAttempts}).`);
     }
     const liveTaskIds = new Set(state.tasks.map((task) => task.taskId));
     state.receipts = state.receipts.filter((receipt) => liveTaskIds.has(receipt.taskId));
 
-    if (state.deliveries.length > MAX_DELIVERIES) {
-      const removable = state.deliveries
-        .filter((delivery) => delivery.ackedAt !== null)
-        .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
-      while (state.deliveries.length > MAX_DELIVERIES && removable.length > 0) {
-        const victim = removable.shift()!;
-        const index = state.deliveries.indexOf(victim);
-        if (index >= 0) state.deliveries.splice(index, 1);
-      }
-      if (state.deliveries.length > MAX_DELIVERIES) throw new Error(`The inbox is full (${MAX_DELIVERIES} deliveries). Acknowledge some before producing more.`);
-    }
+    this.evictOldest(
+      state.deliveries,
+      MAX_DELIVERIES,
+      (delivery) => delivery.ackedAt !== null,
+      (delivery) => delivery.createdAt,
+      `The inbox is full (${MAX_DELIVERIES} deliveries). Acknowledge some before producing more.`,
+    );
   }
 
   private change<T>(work: (state: State) => T | Promise<T>): Promise<T> {
@@ -550,39 +555,18 @@ export class Tasks {
         kind: "worker_done", taskId: task.taskId, dispatchId: attempt.dispatchId, seq: attempt.index, subject: `Task ${task.taskId}: ${existingReceipt.outcome}`, body: existingReceipt.summary,
       }), duplicate: true };
 
-      const receipt = this.buildReceipt(task, attempt, {
+      const settled = this.settleAttempt(state, task, attempt, {
         outcome: input.outcome,
+        attemptState: input.outcome === "succeeded" ? "succeeded" : "failed",
         summary: input.summary,
         files: input.files ?? [],
         evidence: input.evidence ?? [],
         remaining: input.remaining ?? null,
         reported: input.reported ?? true,
+        escalationFallback: "The worker reported a failure.",
         at,
       });
-      state.receipts.push(receipt);
-
-      attempt.state = input.outcome === "succeeded" ? "succeeded" : "failed";
-      attempt.settledAt = at;
-      task.activeDispatchId = null;
-      task.updatedAt = at;
-      if (input.outcome === "succeeded") {
-        task.status = "completed";
-        task.result = { summary: receipt.summary, evidence: receipt.evidence.map((evidence) => evidence.text), files: receipt.files };
-      } else if (task.attempts.length < task.maxAttempts) {
-        task.status = "ready";
-      } else {
-        task.status = "failed";
-        this.escalation(state, task, attempt, receipt.summary || "The worker reported a failure.");
-      }
-      const delivery = this.deliver(state, {
-        kind: "worker_done",
-        taskId: task.taskId,
-        dispatchId: attempt.dispatchId,
-        seq: attempt.index,
-        subject: `Task ${task.taskId}: ${input.outcome}`,
-        body: receipt.summary,
-      });
-      return { task, receipt, delivery, duplicate: false };
+      return { ...settled, duplicate: false };
     });
   }
 
@@ -598,24 +582,77 @@ export class Tasks {
 
       const outcome: "succeeded" | "failed" = input.state === "succeeded" ? "succeeded" : "failed";
       const summary = input.summary ?? input.error ?? `Agent ${input.state}.`;
-      const receipt = this.buildReceipt(task, attempt, { outcome, summary, files: [], evidence: [], remaining: null, reported: false, at });
-      state.receipts.push(receipt);
-      attempt.state = input.state;
-      attempt.settledAt = at;
-      task.activeDispatchId = null;
-      task.updatedAt = at;
-      if (outcome === "succeeded") {
-        task.status = "completed";
-        task.result = { summary: receipt.summary, evidence: [], files: [] };
-      } else if (task.attempts.length < task.maxAttempts) {
-        task.status = "ready";
-      } else {
-        task.status = "failed";
-        this.escalation(state, task, attempt, receipt.summary);
-      }
-      const delivery = this.deliver(state, { kind: "worker_done", taskId: task.taskId, dispatchId: attempt.dispatchId, seq: attempt.index, subject: `Task ${task.taskId}: ${outcome}`, body: receipt.summary });
-      return { task, receipt, delivery };
+      return this.settleAttempt(state, task, attempt, {
+        outcome,
+        attemptState: input.state,
+        summary,
+        files: [],
+        evidence: [],
+        remaining: null,
+        reported: false,
+        at,
+      });
     });
+  }
+
+  /** 统一结算一次 attempt：写入 receipt、置 attempt 终态、推进 task 状态并投递 worker_done。 */
+  private settleAttempt(
+    state: State,
+    task: Task,
+    attempt: Attempt,
+    input: {
+      outcome: "succeeded" | "failed";
+      attemptState: Attempt["state"];
+      summary: string;
+      files: string[];
+      evidence: Evidence[];
+      remaining: string | null;
+      reported: boolean;
+      escalationFallback?: string;
+      at: string;
+    },
+  ): SettleResult {
+    const receipt = this.buildReceipt(task, attempt, {
+      outcome: input.outcome,
+      summary: input.summary,
+      files: input.files,
+      evidence: input.evidence,
+      remaining: input.remaining,
+      reported: input.reported,
+      at: input.at,
+    });
+    state.receipts.push(receipt);
+    attempt.state = input.attemptState;
+    attempt.settledAt = input.at;
+    task.activeDispatchId = null;
+    task.updatedAt = input.at;
+    if (input.outcome === "succeeded") {
+      task.status = "completed";
+      task.result = { summary: receipt.summary, evidence: receipt.evidence.map((evidence) => evidence.text), files: receipt.files };
+    } else if (task.attempts.length < task.maxAttempts) {
+      task.status = "ready";
+    } else {
+      task.status = "failed";
+      this.escalation(state, task, attempt, receipt.summary || input.escalationFallback || "Task failed.");
+    }
+    const delivery = this.deliver(state, {
+      kind: "worker_done",
+      taskId: task.taskId,
+      dispatchId: attempt.dispatchId,
+      seq: attempt.index,
+      subject: `Task ${task.taskId}: ${input.outcome}`,
+      body: receipt.summary,
+    });
+    return { task, receipt, delivery };
+  }
+
+  private abandonActiveAttempts(task: Task, at: string): void {
+    for (const attempt of task.attempts) {
+      if (attempt.state === "dispatched" || attempt.state === "running") {
+        attempt.state = "abandoned";
+        attempt.settledAt = at;
+      }
+    }
   }
 
   /** Records that a coordinator checked a completed task's evidence. */
@@ -686,12 +723,7 @@ export class Tasks {
       if (!parsed.success) throw new Error(`Cannot open this gate: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);
       const seq = task.gates.length;
       task.gates.push(parsed.data);
-      for (const attempt of task.attempts) {
-        if (attempt.state === "dispatched" || attempt.state === "running") {
-          attempt.state = "abandoned";
-          attempt.settledAt = at;
-        }
-      }
+      this.abandonActiveAttempts(task, at);
       task.activeDispatchId = null;
       task.status = "waiting-gate";
       task.updatedAt = at;
@@ -745,12 +777,7 @@ export class Tasks {
     return this.change((state) => {
       const task = this.findTask(state, taskId);
       if (isTerminalTask(task.status)) throw new Error(`Task ${taskId} is already ${task.status}.`);
-      for (const attempt of task.attempts) {
-        if (attempt.state === "dispatched" || attempt.state === "running") {
-          attempt.state = "abandoned";
-          attempt.settledAt = at;
-        }
-      }
+      this.abandonActiveAttempts(task, at);
       for (const gate of task.gates) {
         if (gate.status === "pending") gate.status = "expired";
       }
@@ -770,12 +797,7 @@ export class Tasks {
     return this.change((state) => {
       const task = this.findTask(state, taskId);
       if (isTerminalTask(task.status)) throw new Error(`Task ${taskId} is ${task.status}; it cannot be blocked.`);
-      for (const attempt of task.attempts) {
-        if (attempt.state === "dispatched" || attempt.state === "running") {
-          attempt.state = "abandoned";
-          attempt.settledAt = at;
-        }
-      }
+      this.abandonActiveAttempts(task, at);
       task.activeDispatchId = null;
       task.status = "blocked";
       task.blockedReason = trimmed;

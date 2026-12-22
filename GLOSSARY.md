@@ -38,18 +38,19 @@
 
 ## 本仓库的深 module
 
-- **Bot chat inspection**（`server/chat-inspection.ts`）：回答“这个 chat 属于谁、是否还活着、最后一条回复是什么”，统一 refresh、label 归属、archived/pending/running 与尾部回复。
-- **Surface state**（`client/surface/state.ts`）、**Bot list store**（`client/surface/bot-list-store.ts`）、**Surface menus/layout**（`client/surface/menus.ts`、`client/surface/SurfaceLayout.tsx`）：Bots surface 的覆盖层、selection、route reset、back 状态机、草稿/列表偏好与菜单/布局。
-- **Chat session**（`client/chat/session/*`）：一个 host + agentId 的会话，持有 timeline 窗口、草稿/队列、已发送附件与发送入口。
+- **Bot chat inspection & idle delivery**（`server/chat-inspection.ts`、`server/chat-delivery.ts`）：回答“这个 chat 属于谁、是否还活着、最后一条回复是什么”，并统一本地 chat 的归属校验、忙碌/审批避让、幂等发送与 `outcome_unknown` 分类。
+- **Surface state / commands**（`client/surface/state.ts`、`client/surface/commands.ts`）、**Bot list store**（`client/surface/bot-list-store.ts`）、**Surface menus/layout**（`client/surface/menus.ts`、`client/surface/SurfaceLayout.tsx`）：Bots surface 的覆盖层、selection、route reset、back 状态机、Bot/Team 领域变更纯规则、草稿/列表偏好与菜单/布局。
+- **Chat session & composer drafts**（`client/chat/session/*`、`client/chat/composer/draft-store.ts`）：一个 host + agentId 的会话（持有 timeline 窗口、队列及暂停态、已发送附件与发送入口）以及单实例 `ComposerDraftStore`（内聚持久化草稿、活跃同步与创建/附件并发锁）。
 - **New-chat recipe**（`client/chat/start.ts`）：新建 chat 的 home、placement、system prompt、mounts、labels 与 `startBotChat` 调用；`useChatStarter` 负责接 RPC。
 - **Inbox aggregation**（`server/pending.ts` + `shared/pending.ts`）：把 permissions、proposals、interactions、tasks、gates 归一成一份待处理列表。
-- **Document store**（`server/document-store.ts`）：单写者、版本化 JSON 文档的读取、串行写队列与原子替换；Tasks、fleet state 与 coordinator store 共用。
+- **Document store**（`server/document-store.ts`）：单写者、版本化 JSON 文档的读取、串行写队列与原子替换；Tasks、fleet state、coordinator store、delegations、proposals 与 scheduler 共用。
+- **Handoff service**（`server/handoffs.ts` + `server/delegations.ts` + `server/handoff-notifications.ts`）：宿主级单实例 Bot-to-Bot Handoff 门面，统一持有单写者幂等账本、实例级续聊防重入锁、交接卡发布与完成回推。
 - **Task dispatch**（`server/task-dispatch.ts`）：task 的 application 层派发：校验、开 attempt、启动 worker chat、处理 unknown/absent。
 - **Host modules**（`server/host.ts` + `server/host/*`）：`BotsHost` 是门面；Paseo 连接、bot chat 索引、routine 注册各自独立。
 - **Domain registration**（`server/registration/*`）：每个领域自己注册 RPC handler、策略与生命周期；`index.server.ts` 只做组合根。
 - **RPC contracts**（`shared/rpc/*` + `shared/rpc.ts` barrel）：按领域分组的 Zod 契约；`shared/rpc.ts` 只做 re-export，旧 import 路径不变。
 - **Fleet receipt**（`shared/fleet.ts` + `server/fleet/state.ts`）：只保存逻辑资源到真实 id 的身份与验证时间；期望值不再写进回执。
-- **Remote services**（`server/remote/index.ts`）：项目跨机能力的门面：host 连接、links / dispatches / activity 三个 store、发现、链接、记忆重建、watcher 与 observer 的生命周期。
+- **Remote services**（`server/remote/index.ts` + `server/remote/operations.ts`）：项目跨机能力的门面：host 连接、links / dispatches / activity 三个 store、发现、链接、建项目、建工作区（含实例级分支锁）、笔记更新、记忆重建、watcher 与 observer 的生命周期。
 - **Job catalog spec**（`tests/support/jobs.ts`）：仅测试使用的 fleet job catalog 检测规格；尚未接入生产链路，生产代码不得 import。
 
 

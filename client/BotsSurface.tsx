@@ -5,9 +5,8 @@ import { copyText, SettingsAction, SettingsCard, useToast } from "@getpaseo/plug
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, type LayoutRectangle, Platform, Text, View } from "react-native";
-import { randomSeed } from "../shared/avatar";
 import { applyDefaults, DEFAULT_BOT_DEFAULTS, DEFAULT_BOT_LIST_UI, EMPTY_LIBRARY, newBotId, newGroupId, type Bot, type BotGroup, type Library } from "../shared/bot";
-import { saveTeam, tabOf, teamTabs, withoutBot } from "../shared/groups";
+import { saveTeam, tabOf, teamTabs } from "../shared/groups";
 import { addImportedBots } from "../shared/library";
 import { syncBotWorkspaceTitle } from "../shared/chat";
 import { ensureBotHomeRpc, exportBotRpc, importBotRpc, importTeamRpc } from "../shared/rpc";
@@ -47,7 +46,7 @@ import { SurfaceLayout } from "./surface/SurfaceLayout";
 import { useSurfaceVisibility } from "./useSurfaceVisibility";
 import { useDraftStore } from "./chat/composer/drafts";
 import { composerDraftKey } from "./chat/composer/logic";
-import { beginDraftCreation } from "./chat/composer/draft-creation";
+import { buildDuplicateBot, buildMoveBotMutation, deleteTeamSettings, readyDefaultProvider, removeBotListUi, removeBotSettings } from "./surface/commands";
 import { moveSentAttachments } from "./chat/session/outbox";
 import { I18nProvider, useT, useI18n, translate } from "./i18n";
 
@@ -240,56 +239,24 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   /** Saves a new bot and opens it with its settings. */
   const addBot = async (bot: Bot, section: SectionId = "identity") => {
     const saved = await commit((values) => ({ ...values, bots: [...values.bots, bot] }));
-    if (saved) {
-      if (routed) openPanel(bot, section);
-      else {
-        select({ botId: bot.id, chatId: null }, { open: true, section });
-        dispatch({ type: "SET_PANEL", panel: { open: true, section } });
-      }
-    }
+    if (saved) openPanel(bot, section);
   };
 
-  const defaultProvider = () => {
-    const ready = (localProviders.data ?? []).filter((entry) => entry.status === "ready");
-    return (ready.find((entry) => entry.provider === "claude") ?? ready[0])?.provider ?? "";
-  };
+  const defaultProvider = () => readyDefaultProvider(localProviders.data);
 
   const duplicate = async (bot: Bot) => {
     await flush();
     const { json } = await exportBot({ bot, includeMemory: false });
     const { bot: copy } = await importBot({ botId: newBotId(), json });
     // Same library items as the original; the copy's own file only carries redacted server settings.
-    await addBot({
-      ...copy,
-      name: `${bot.name} copy`,
-      hostId: bot.hostId,
-      cwd: bot.cwd,
-      alwaysAllow: bot.alwaysAllow,
-      skillIds: bot.skillIds,
-      mcpServerIds: bot.mcpServerIds,
-      avatar: { ...bot.avatar, seed: randomSeed() },
-    });
+    await addBot(buildDuplicateBot(bot, copy));
   };
 
   const remove = async (bot: Bot) => {
-    const ok = await commit((values) => ({
-      ...values,
-      bots: values.bots.filter((entry) => entry.id !== bot.id),
-      history: values.history.filter((entry) => entry.botId !== bot.id),
-      bookmarks: values.bookmarks?.filter((entry) => entry.botId !== bot.id),
-      groups: withoutBot(values.groups ?? [], bot.id, new Date().toISOString()),
-    }));
+    const ok = await commit((values) => removeBotSettings(values, bot.id, new Date().toISOString()));
     if (!ok) return;
     if (selection?.botId === bot.id) dispatch({ type: "SET_SELECTION", selection: null });
-    updateUi((current) => {
-      const { [bot.id]: _order, ...chatOrder } = current.chatOrder;
-      return {
-        ...current,
-        collapsed: current.collapsed.filter((id) => id !== bot.id),
-        pinnedChats: current.pinnedChats.filter((pin) => pin.botId !== bot.id),
-        chatOrder,
-      };
-    });
+    updateUi((current) => removeBotListUi(current, bot.id));
   };
 
   /**
@@ -298,26 +265,8 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
    * unpinned bots keep their own runs.
    */
   const moveBot = (bot: Bot, delta: -1 | 1): (() => void) | undefined => {
-    const shown = openTab?.bots ?? listed;
-    const index = shown.findIndex((entry) => entry.id === bot.id);
-    const neighbour = shown[index + delta];
-    if (index === -1 || !neighbour) return undefined;
-    const swap = (ids: readonly string[]) => ids.map((id) => (id === bot.id ? neighbour.id : id === neighbour.id ? bot.id : id));
-    const group = openTab?.group;
-    if (group) {
-      if (bot.id === group.leadId || neighbour.id === group.leadId) return undefined;
-      return () =>
-        void commit((values) => ({
-          ...values,
-          groups: (values.groups ?? []).map((entry) => (entry.id === group.id ? { ...entry, memberIds: swap(entry.memberIds), updatedAt: new Date().toISOString() } : entry)),
-        }));
-    }
-    if (neighbour.pinned !== bot.pinned) return undefined;
-    return () =>
-      void commit((values) => {
-        const order = swap(values.bots.map((entry) => entry.id));
-        return { ...values, bots: order.map((id) => values.bots.find((entry) => entry.id === id)!) };
-      });
+    const mutation = buildMoveBotMutation(bot, delta, { listed, openTab });
+    return mutation ? () => void commit(mutation) : undefined;
   };
 
   const copy = (text: string, done: string) =>
@@ -328,7 +277,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, params, screen = 
   const deleteTeam = async (group: BotGroup) => {
     const confirmed = await confirmDialog({ title: tr("Delete team?"), message: tr('Delete the "{{name}}" team? Its bots stay, without a team.', { name: group.name }), confirmLabel: tr("Delete"), cancelLabel: tr("Cancel"), destructive: true });
     if (!confirmed) return false;
-    await commit((values) => ({ ...values, groups: (values.groups ?? []).filter((entry) => entry.id !== group.id) }));
+    await commit((values) => deleteTeamSettings(values, group.id));
     return true;
   };
 
@@ -683,7 +632,7 @@ function SelectedChat({ colors, bot, library, selection, selectionIdentity, loca
 
   const start = async (message: OutgoingMessage, title?: string) => {
     if (!host.api) throw new Error(tr("{{host}} is offline.", { host: host.label }));
-    const release = beginDraftCreation(composerDrafts, composerDraftKey(host.key, bot.id, null));
+    const release = composerDrafts.beginCreation(composerDraftKey(host.key, bot.id, null));
     try {
       const id = await chatStarter.start({
         api: host.api,
